@@ -22,7 +22,7 @@
 - [ ] 输入映射配置持久化
 - [ ] 多玩家设备分配
 
-游戏通过 `Game::input_mut()` 配置动作；system 可读取同一帧的动作状态。手柄使用 `gilrs`，同时选择一个已连接手柄；Linux 编译需要 `libudev` 开发文件。
+游戏通过 `Game::input_mut()` 配置动作；动作名用 `StringId::new` 转换一次并缓存，绑定和查询均使用 `StringId`，system 可读取同一帧的动作状态。`get_vector` 接收四个缓存的动作 ID，不在每帧转换字符串。手柄使用 `gilrs`，同时选择一个已连接手柄；Linux 编译需要 `libudev` 开发文件。
 
 ### ECS
 
