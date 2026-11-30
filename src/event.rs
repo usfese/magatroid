@@ -1,7 +1,6 @@
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
-    hash::Hash,
 };
 
 use crate::ecs::world::World;
@@ -41,7 +40,7 @@ impl EventEmitter {
         }
     }
 
-    fn channels<T: 'static>(&mut self) -> &mut EventChannel<T> {
+    fn channel<T: 'static>(&mut self) -> &mut EventChannel<T> {
         let channel = self.channels.entry(TypeId::of::<T>()).or_insert_with(|| {
             Box::new(EventChannel::<T> {
                 pending: Vec::new(),
@@ -51,6 +50,20 @@ impl EventEmitter {
         channel
             .as_any_mut()
             .downcast_mut()
-            .expect("事件类型和频道类型不一致。")
+            .expect("事件类型和队列类型不一致。")
+    }
+
+    pub fn on<T: 'static>(&mut self, callback: impl FnMut(&T, &mut World) + 'static) {
+        self.channel::<T>().listeners.push(Box::new(callback));
+    }
+
+    pub fn emit<T: 'static>(&mut self, event: T) {
+        self.channel::<T>().pending.push(event);
+    }
+
+    pub fn dispatch(&mut self, world: &mut World) {
+        for channel in self.channels.values_mut() {
+            channel.dispatch(world);
+        }
     }
 }
