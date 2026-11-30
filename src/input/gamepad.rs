@@ -74,7 +74,7 @@ fn is_activity(event: EventType) -> bool {
     }
 }
 
-fn sync_dpad(gamepad: &Gamepad<'_>, input: &mut InputSystem) {
+fn sync_dpad(gamepad: &Gamepad<'_>, buttons: &mut [bool; 14]) {
     let x = gamepad.value(Axis::DPadX);
     let y = gamepad.value(Axis::DPadY);
     for (button, mapped, axis_down) in [
@@ -83,7 +83,7 @@ fn sync_dpad(gamepad: &Gamepad<'_>, input: &mut InputSystem) {
         (Button::DPadLeft, GamepadButton::DPadLeft, x < -0.5),
         (Button::DPadRight, GamepadButton::DPadRight, x > 0.5),
     ] {
-        input.gamepad_button(mapped, gamepad.is_pressed(button) || axis_down);
+        buttons[mapped as usize] = gamepad.is_pressed(button) || axis_down;
     }
 }
 
@@ -123,14 +123,12 @@ impl GamepadBackend {
                 }
             }
         }
-        self.select_if_needed(input);
 
         while let Some(event) = self.gilrs.next_event() {
-            if self.selected != Some(event.id)
+            if self.selected.is_none()
                 && is_activity(event.event)
                 && self.gilrs.connected_gamepad(event.id).is_some()
             {
-                input.clear_gamepad();
                 self.selected = Some(event.id);
                 Self::sync_gamepad(&self.gilrs.gamepad(event.id), input);
             }
@@ -143,7 +141,9 @@ impl GamepadBackend {
                     EventType::ButtonPressed(button, _) | EventType::ButtonReleased(button, _)
                         if is_dpad(button) =>
                     {
-                        sync_dpad(&self.gilrs.gamepad(event.id), input);
+                        let mut buttons = input.buttons;
+                        sync_dpad(&self.gilrs.gamepad(event.id), &mut buttons);
+                        input.set_gamepad_state(buttons, input.axes);
                     }
                     EventType::ButtonPressed(button, _) => {
                         if let Some((_, mapped)) = BUTTONS.iter().find(|(b, _)| *b == button) {
@@ -161,7 +161,9 @@ impl GamepadBackend {
                         }
                     }
                     EventType::AxisChanged(Axis::DPadX | Axis::DPadY, _, _) => {
-                        sync_dpad(&self.gilrs.gamepad(event.id), input);
+                        let mut buttons = input.buttons;
+                        sync_dpad(&self.gilrs.gamepad(event.id), &mut buttons);
+                        input.set_gamepad_state(buttons, input.axes);
                     }
                     EventType::AxisChanged(axis, value, _) => {
                         if let Some((_, mapped)) = AXES.iter().find(|(a, _)| *a == axis) {
@@ -171,28 +173,18 @@ impl GamepadBackend {
                     _ => {}
                 }
             }
-            self.select_if_needed(input);
         }
-    }
-
-    fn select_if_needed(&mut self, input: &mut InputSystem) {
-        if self.selected.is_some() {
-            return;
-        }
-        let Some((id, gamepad)) = self.gilrs.gamepads().next() else {
-            return;
-        };
-        self.selected = Some(id);
-        Self::sync_gamepad(&gamepad, input);
     }
 
     fn sync_gamepad(gamepad: &Gamepad<'_>, input: &mut InputSystem) {
+        let mut buttons = [false; 14];
+        let mut axes = [0.0; 6];
         for &(button, mapped) in BUTTONS {
             if !is_dpad(button) {
-                input.gamepad_button(mapped, gamepad.is_pressed(button));
+                buttons[mapped as usize] = gamepad.is_pressed(button);
             }
         }
-        sync_dpad(gamepad, input);
+        sync_dpad(gamepad, &mut buttons);
         for &(axis, mapped) in AXES {
             // SDL mappings usually expose analog triggers as buttons, not Z axes.
             let trigger = match axis {
@@ -203,8 +195,9 @@ impl GamepadBackend {
             let value = trigger
                 .and_then(|button| gamepad.button_data(button).map(|data| data.value()))
                 .unwrap_or_else(|| axis_value(axis, gamepad.value(axis)));
-            input.gamepad_axis(mapped, value);
+            axes[mapped as usize] = value;
         }
+        input.set_gamepad_state(buttons, axes);
     }
 }
 

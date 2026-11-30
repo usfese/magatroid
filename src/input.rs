@@ -49,27 +49,51 @@ pub enum Binding {
 #[derive(Default)]
 struct Action {
     bindings: Vec<Binding>,
+    strengths: [f32; 3],
     strength: f32,
     pressed: bool,
     released: bool,
 }
 
 impl Action {
-    fn update(&mut self, keys: &HashSet<KeyCode>, mouse: &HashSet<MouseButton>, buttons: &[bool; 14], axes: &[f32; 6]) {
-        let strength = self.bindings.iter().map(|binding| match *binding {
-            Binding::Key(key) => keys.contains(&key) as u8 as f32,
-            Binding::Mouse(button) => mouse.contains(&button) as u8 as f32,
-            Binding::GamepadButton(button) => buttons[button as usize] as u8 as f32,
-            Binding::GamepadAxis { axis, positive } => {
-                let value = axes[axis as usize];
-                if positive { value.max(0.0) } else { (-value).max(0.0) }
-            }
-        }).fold(0.0_f32, f32::max);
+    fn strengths(
+        &self,
+        keys: &HashSet<KeyCode>,
+        mouse: &HashSet<MouseButton>,
+        buttons: &[bool; 14],
+        axes: &[f32; 6],
+    ) -> [f32; 3] {
+        let mut strengths = [0.0_f32; 3];
+        for binding in &self.bindings {
+            let (device, strength) = match *binding {
+                Binding::Key(key) => (0, keys.contains(&key) as u8 as f32),
+                Binding::Mouse(button) => (1, mouse.contains(&button) as u8 as f32),
+                Binding::GamepadButton(button) => (2, buttons[button as usize] as u8 as f32),
+                Binding::GamepadAxis { axis, positive } => {
+                    let value = axes[axis as usize];
+                    (2, if positive { value.max(0.0) } else { (-value).max(0.0) })
+                }
+            };
+            strengths[device] = strengths[device].max(strength);
+        }
+        strengths
+    }
+
+    fn update(
+        &mut self,
+        keys: &HashSet<KeyCode>,
+        mouse: &HashSet<MouseButton>,
+        buttons: &[bool; 14],
+        axes: &[f32; 6],
+    ) {
+        let strengths = self.strengths(keys, mouse, buttons, axes);
+        let strength = strengths.into_iter().fold(0.0_f32, f32::max);
         let was_held = self.strength > 0.5;
         let held = strength > 0.5;
         self.pressed |= !was_held && held;
         self.released |= was_held && !held;
         self.strength = strength;
+        self.strengths = strengths;
     }
 }
 
@@ -155,6 +179,17 @@ impl InputSystem {
         }
     }
 
+    fn set_gamepad_state(&mut self, buttons: [bool; 14], axes: [f32; 6]) {
+        let axes = axes.map(|value| {
+            if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
+        });
+        if self.buttons != buttons || self.axes != axes {
+            self.buttons = buttons;
+            self.axes = axes;
+            self.update_actions();
+        }
+    }
+
     /// 释放键盘来源，不影响其他输入来源。
     pub fn clear_keyboard(&mut self) {
         if !self.keys.is_empty() {
@@ -215,6 +250,7 @@ impl InputSystem {
             .map_or(0.0, |action| action.strength)
     }
 
+    /// 各设备分别计算方向，取长度最大的方向；相同时优先键盘、鼠标、手柄。
     /// 返回右、下为正的方向，应用线性圆形死区并限制长度至 1。
     pub fn get_vector(
         &self,
@@ -224,10 +260,20 @@ impl InputSystem {
         down: StringId,
         deadzone: f32,
     ) -> Vec2 {
-        let vector = Vec2::new(
-            self.strength(right) - self.strength(left),
-            self.strength(down) - self.strength(up),
-        );
+        let strengths = |action: StringId| {
+            self.actions.get(&action).map_or([0.0; 3], |action| action.strengths)
+        };
+        let [left, right, up, down] = [left, right, up, down].map(strengths);
+        let mut vector = Vec2::ZERO;
+        let mut max_length_squared = 0.0_f32;
+        for device in 0..3 {
+            let candidate = Vec2::new(right[device] - left[device], down[device] - up[device]);
+            let length_squared = candidate.length_squared().min(1.0);
+            if length_squared > max_length_squared {
+                max_length_squared = length_squared;
+                vector = candidate;
+            }
+        }
         let length = vector.length();
         let deadzone = if deadzone.is_finite() { deadzone.clamp(0.0, 1.0) } else { 0.0 };
         if length <= deadzone || deadzone >= 1.0 {
@@ -241,6 +287,51 @@ impl InputSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strongest_device_direction_does_not_mix_opposing_sources() {
+        let mut input = InputSystem::new();
+        let [left, right, up, down] = ["left", "right", "up", "down"].map(StringId::new);
+        input.bind(right, Binding::Key(KeyCode::KeyD));
+        input.bind(left, Binding::GamepadAxis { axis: GamepadAxis::LeftX, positive: false });
+        input.key_event(KeyCode::KeyD, ElementState::Pressed);
+        input.gamepad_axis(GamepadAxis::LeftX, -0.6);
+        assert_eq!(input.get_vector(left, right, up, down, 0.0), Vec2::X);
+        input.key_event(KeyCode::KeyD, ElementState::Released);
+        assert!((input.get_vector(left, right, up, down, 0.0).x + 0.6).abs() < 1e-6);
+        input.gamepad_axis(GamepadAxis::LeftX, -1.0);
+        input.key_event(KeyCode::KeyD, ElementState::Pressed);
+        assert_eq!(input.get_vector(left, right, up, down, 0.0), Vec2::X);
+    }
+
+    #[test]
+    fn direction_uses_strongest_device_and_updates_after_rebinding() {
+        let mut input = InputSystem::new();
+        let [left, right, up, down] = ["left", "right", "up", "down"].map(StringId::new);
+        input.bind(left, Binding::Mouse(MouseButton::Left));
+        input.bind(right, Binding::GamepadAxis { axis: GamepadAxis::LeftX, positive: true });
+        input.mouse_event(MouseButton::Left, ElementState::Pressed);
+        input.gamepad_axis(GamepadAxis::LeftX, 0.7);
+        assert_eq!(input.get_vector(left, right, up, down, 0.0), Vec2::NEG_X);
+        input.unbind(left, Binding::Mouse(MouseButton::Left));
+        assert!((input.get_vector(left, right, up, down, 0.0).x - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn replacing_gamepad_state_keeps_action_held_without_false_edges() {
+        let mut input = InputSystem::new();
+        let action = StringId::new("fire");
+        input.bind(action, Binding::GamepadButton(GamepadButton::South));
+        input.bind(action, Binding::GamepadAxis { axis: GamepadAxis::RightTrigger, positive: true });
+        input.gamepad_button(GamepadButton::South, true);
+        input.end_frame();
+        let mut axes = [0.0; 6];
+        axes[GamepadAxis::RightTrigger as usize] = 1.0;
+        input.set_gamepad_state([false; 14], axes);
+        assert!(input.held(action));
+        assert!(!input.pressed(action));
+        assert!(!input.released(action));
+    }
 
     #[test]
     fn keyboard_bindings_aggregate_and_repeat_is_stable() {
