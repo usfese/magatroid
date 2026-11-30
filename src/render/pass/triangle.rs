@@ -55,6 +55,16 @@ impl Pass for TrianglePass {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.pipeline,
             );
+            let [x, y] = ctx.offset;
+            let [x0, x1, x2, x3] = x.to_ne_bytes();
+            let [y0, y1, y2, y3] = y.to_ne_bytes();
+            ctx.device.cmd_push_constants(
+                ctx.command_buffer,
+                pipeline.layout,
+                vk::ShaderStageFlags::VERTEX,
+                0,
+                &[x0, x1, x2, x3, y0, y1, y2, y3],
+            );
             ctx.device
                 .cmd_set_viewport(ctx.command_buffer, 0, &[viewport]);
             ctx.device
@@ -116,8 +126,14 @@ impl TrianglePipeline {
         fragment: vk::ShaderModule,
     ) -> Result<Self, vk::Result> {
         unsafe {
-            let layout =
-                device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)?;
+            let push_constants = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::VERTEX)
+                .offset(0)
+                .size(8)];
+            let layout = device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&push_constants),
+                None,
+            )?;
             let stages = [
                 vk::PipelineShaderStageCreateInfo::default()
                     .stage(vk::ShaderStageFlags::VERTEX)

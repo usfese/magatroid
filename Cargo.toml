@@ -11,4 +11,5 @@ ash = { version = "0.38.0+1.3.281", default-features = false, features = [
 ] }
 ash-window = "0.13.0"
 glam = "0.34.3"
+gilrs = "0.11.2"
 winit = { version = "0.30.13", features = ["rwh_06"] }

@@ -1,0 +1,365 @@
+//! 可配置的键盘、鼠标和手柄动作输入。
+
+use std::collections::{HashMap, HashSet};
+
+use glam::Vec2;
+use winit::{event::{ElementState, MouseButton}, keyboard::KeyCode};
+
+pub mod gamepad;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GamepadButton {
+    South,
+    East,
+    West,
+    North,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    LeftTrigger,
+    RightTrigger,
+    Select,
+    Start,
+    LeftThumb,
+    RightThumb,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum GamepadAxis {
+    LeftX,
+    LeftY,
+    RightX,
+    RightY,
+    LeftTrigger,
+    RightTrigger,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Binding {
+    Key(KeyCode),
+    Mouse(MouseButton),
+    GamepadButton(GamepadButton),
+    /// 使用轴的正半轴或负半轴；强度始终为 0 到 1。
+    GamepadAxis { axis: GamepadAxis, positive: bool },
+}
+
+#[derive(Default)]
+struct Action {
+    bindings: Vec<Binding>,
+    strength: f32,
+    pressed: bool,
+    released: bool,
+}
+
+impl Action {
+    fn update(&mut self, keys: &HashSet<KeyCode>, mouse: &HashSet<MouseButton>, buttons: &[bool; 14], axes: &[f32; 6]) {
+        let strength = self.bindings.iter().map(|binding| match *binding {
+            Binding::Key(key) => keys.contains(&key) as u8 as f32,
+            Binding::Mouse(button) => mouse.contains(&button) as u8 as f32,
+            Binding::GamepadButton(button) => buttons[button as usize] as u8 as f32,
+            Binding::GamepadAxis { axis, positive } => {
+                let value = axes[axis as usize];
+                if positive { value.max(0.0) } else { (-value).max(0.0) }
+            }
+        }).fold(0.0_f32, f32::max);
+        let was_held = self.strength > 0.5;
+        let held = strength > 0.5;
+        self.pressed |= !was_held && held;
+        self.released |= was_held && !held;
+        self.strength = strength;
+    }
+}
+
+/// 多个绑定取最大强度，动作边沿保留到 `end_frame`。
+#[derive(Default)]
+pub struct InputSystem {
+    actions: HashMap<&'static str, Action>,
+    keys: HashSet<KeyCode>,
+    mouse: HashSet<MouseButton>,
+    buttons: [bool; 14],
+    axes: [f32; 6],
+}
+
+impl InputSystem {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 重复绑定相同的输入不会产生重复条目。
+    pub fn bind(&mut self, action: &'static str, binding: Binding) {
+        let entry = self.actions.entry(action).or_default();
+        if !entry.bindings.contains(&binding) {
+            entry.bindings.push(binding);
+            entry.update(&self.keys, &self.mouse, &self.buttons, &self.axes);
+        }
+    }
+
+    /// 解除指定绑定，并根据剩余来源更新动作状态。
+    pub fn unbind(&mut self, action: &str, binding: Binding) {
+        if let Some(entry) = self.actions.get_mut(action) {
+            if let Some(index) = entry.bindings.iter().position(|&item| item == binding) {
+                entry.bindings.remove(index);
+                entry.update(&self.keys, &self.mouse, &self.buttons, &self.axes);
+            }
+        }
+    }
+
+    /// 解除动作的所有绑定；已产生的边沿保留到帧结束。
+    pub fn clear_bindings(&mut self, action: &str) {
+        if let Some(entry) = self.actions.get_mut(action) {
+            if !entry.bindings.is_empty() {
+                entry.bindings.clear();
+                entry.update(&self.keys, &self.mouse, &self.buttons, &self.axes);
+            }
+        }
+    }
+
+    pub fn key_event(&mut self, key: KeyCode, state: ElementState) {
+        let changed = match state {
+            ElementState::Pressed => self.keys.insert(key),
+            ElementState::Released => self.keys.remove(&key),
+        };
+        if changed {
+            self.update_actions();
+        }
+    }
+
+    pub fn mouse_event(&mut self, button: MouseButton, state: ElementState) {
+        let changed = match state {
+            ElementState::Pressed => self.mouse.insert(button),
+            ElementState::Released => self.mouse.remove(&button),
+        };
+        if changed {
+            self.update_actions();
+        }
+    }
+
+    pub fn gamepad_button(&mut self, button: GamepadButton, down: bool) {
+        let current = &mut self.buttons[button as usize];
+        if *current != down {
+            *current = down;
+            self.update_actions();
+        }
+    }
+
+    /// 轴值限定在 -1 到 1；非有限值视为零。
+    pub fn gamepad_axis(&mut self, axis: GamepadAxis, value: f32) {
+        let value = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
+        let current = &mut self.axes[axis as usize];
+        if *current != value {
+            *current = value;
+            self.update_actions();
+        }
+    }
+
+    /// 释放键盘来源，不影响其他输入来源。
+    pub fn clear_keyboard(&mut self) {
+        if !self.keys.is_empty() {
+            self.keys.clear();
+            self.update_actions();
+        }
+    }
+
+    /// 释放鼠标来源，不影响其他输入来源。
+    pub fn clear_mouse(&mut self) {
+        if !self.mouse.is_empty() {
+            self.mouse.clear();
+            self.update_actions();
+        }
+    }
+
+    /// 清除手柄来源，不影响其他输入来源。
+    pub fn clear_gamepad(&mut self) {
+        if self.buttons.iter().any(|&down| down) || self.axes.iter().any(|&value| value != 0.0) {
+            self.buttons.fill(false);
+            self.axes.fill(0.0);
+            self.update_actions();
+        }
+    }
+
+    fn update_actions(&mut self) {
+        for action in self.actions.values_mut() {
+            action.update(&self.keys, &self.mouse, &self.buttons, &self.axes);
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        for action in self.actions.values_mut() {
+            action.pressed = false;
+            action.released = false;
+        }
+    }
+
+    pub fn pressed(&self, action: &str) -> bool {
+        self.actions.get(action).is_some_and(|action| action.pressed)
+    }
+
+    pub fn released(&self, action: &str) -> bool {
+        self.actions.get(action).is_some_and(|action| action.released)
+    }
+
+    pub fn held(&self, action: &str) -> bool {
+        self.strength(action) > 0.5
+    }
+
+    pub fn strength(&self, action: &str) -> f32 {
+        self.actions.get(action).map_or(0.0, |action| action.strength)
+    }
+
+    /// 返回右、下为正的方向，应用线性圆形死区并限制长度至 1。
+    pub fn get_vector(&self, left: &str, right: &str, up: &str, down: &str, deadzone: f32) -> Vec2 {
+        let vector = Vec2::new(
+            self.strength(right) - self.strength(left),
+            self.strength(down) - self.strength(up),
+        );
+        let length = vector.length();
+        let deadzone = if deadzone.is_finite() { deadzone.clamp(0.0, 1.0) } else { 0.0 };
+        if length <= deadzone || deadzone >= 1.0 {
+            Vec2::ZERO
+        } else {
+            vector / length * ((length.min(1.0) - deadzone) / (1.0 - deadzone))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_bindings_aggregate_and_repeat_is_stable() {
+        let mut input = InputSystem::new();
+        input.bind("move", Binding::Key(KeyCode::KeyA));
+        input.bind("move", Binding::Key(KeyCode::ArrowLeft));
+        input.bind("move", Binding::Key(KeyCode::KeyA));
+        input.key_event(KeyCode::KeyA, ElementState::Pressed);
+        assert!(input.pressed("move"));
+        input.end_frame();
+        input.key_event(KeyCode::KeyA, ElementState::Pressed);
+        input.key_event(KeyCode::ArrowLeft, ElementState::Pressed);
+        input.key_event(KeyCode::KeyA, ElementState::Released);
+        assert!(input.held("move"));
+        assert!(!input.pressed("move"));
+        assert!(!input.released("move"));
+        input.key_event(KeyCode::ArrowLeft, ElementState::Released);
+        assert!(input.released("move"));
+    }
+
+    #[test]
+    fn cross_device_sources_release_only_after_last_source() {
+        let mut input = InputSystem::new();
+        input.bind("jump", Binding::Key(KeyCode::Space));
+        input.bind("jump", Binding::GamepadButton(GamepadButton::South));
+        input.key_event(KeyCode::Space, ElementState::Pressed);
+        input.gamepad_button(GamepadButton::South, true);
+        input.end_frame();
+        input.key_event(KeyCode::Space, ElementState::Released);
+        assert!(input.held("jump"));
+        assert!(!input.released("jump"));
+        input.gamepad_button(GamepadButton::South, false);
+        assert!(input.released("jump"));
+        assert!(!input.held("jump"));
+    }
+
+    #[test]
+    fn fast_tap_keeps_both_edges_until_end_frame() {
+        let mut input = InputSystem::new();
+        input.bind("jump", Binding::Key(KeyCode::Space));
+        input.key_event(KeyCode::Space, ElementState::Pressed);
+        input.key_event(KeyCode::Space, ElementState::Released);
+        assert!(input.pressed("jump") && input.released("jump"));
+        assert!(!input.held("jump"));
+        input.end_frame();
+        assert!(!input.pressed("jump") && !input.released("jump"));
+        input.key_event(KeyCode::Space, ElementState::Pressed);
+        input.end_frame();
+        assert!(input.held("jump") && !input.pressed("jump"));
+    }
+
+    #[test]
+    fn axes_threshold_deadzone_and_vector_normalization() {
+        let mut input = InputSystem::new();
+        input.bind("left", Binding::GamepadAxis { axis: GamepadAxis::LeftX, positive: false });
+        input.bind("right", Binding::GamepadAxis { axis: GamepadAxis::LeftX, positive: true });
+        input.bind("down", Binding::GamepadAxis { axis: GamepadAxis::LeftY, positive: true });
+        input.gamepad_axis(GamepadAxis::LeftX, 0.5);
+        assert!(!input.held("right"));
+        let vector = input.get_vector("left", "right", "up", "down", 0.2);
+        assert!((vector.x - 0.375).abs() < 1e-6);
+        input.gamepad_axis(GamepadAxis::LeftX, 0.1);
+        assert_eq!(input.get_vector("left", "right", "up", "down", 0.2), Vec2::ZERO);
+        input.gamepad_axis(GamepadAxis::LeftX, -1.0);
+        input.gamepad_axis(GamepadAxis::LeftY, 1.0);
+        let vector = input.get_vector("left", "right", "up", "down", 0.2);
+        assert!((vector.length() - 1.0).abs() < 1e-6);
+        assert!(vector.x < 0.0 && vector.y > 0.0);
+        assert_eq!(input.get_vector("left", "right", "up", "down", 1.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn unbinding_updates_edges_and_unknown_bindings_are_noops() {
+        let mut input = InputSystem::new();
+        input.unbind("missing", Binding::Key(KeyCode::KeyA));
+        input.clear_bindings("missing");
+        assert!(!input.pressed("missing") && !input.released("missing"));
+
+        input.bind("move", Binding::Key(KeyCode::KeyA));
+        input.bind("move", Binding::Key(KeyCode::ArrowLeft));
+        input.key_event(KeyCode::KeyA, ElementState::Pressed);
+        input.key_event(KeyCode::ArrowLeft, ElementState::Pressed);
+        input.end_frame();
+        input.unbind("move", Binding::Key(KeyCode::KeyD));
+        input.unbind("move", Binding::Key(KeyCode::KeyA));
+        assert!(input.held("move") && !input.released("move"));
+        input.unbind("move", Binding::Key(KeyCode::ArrowLeft));
+        assert!(!input.held("move") && input.released("move"));
+        input.end_frame();
+        input.bind("move", Binding::Key(KeyCode::KeyA));
+        assert!(input.held("move") && input.pressed("move"));
+        input.end_frame();
+        input.clear_bindings("move");
+        assert!(!input.held("move") && input.released("move"));
+        input.end_frame();
+        input.clear_bindings("move");
+        assert!(!input.released("move"));
+    }
+
+    #[test]
+    fn mouse_events_aggregate_with_keyboard_and_clear() {
+        let mut input = InputSystem::new();
+        input.bind("fire", Binding::Mouse(MouseButton::Left));
+        input.bind("fire", Binding::Key(KeyCode::Space));
+        input.mouse_event(MouseButton::Left, ElementState::Pressed);
+        assert!(input.pressed("fire") && input.held("fire"));
+        input.key_event(KeyCode::Space, ElementState::Pressed);
+        input.end_frame();
+        input.clear_mouse();
+        assert!(input.held("fire") && !input.released("fire"));
+        input.key_event(KeyCode::Space, ElementState::Released);
+        assert!(input.released("fire") && !input.held("fire"));
+        input.end_frame();
+        input.mouse_event(MouseButton::Left, ElementState::Pressed);
+        input.mouse_event(MouseButton::Left, ElementState::Released);
+        assert!(input.pressed("fire") && input.released("fire"));
+    }
+
+    #[test]
+    fn clearing_devices_preserves_other_sources_and_emits_edges() {
+        let mut input = InputSystem::new();
+        input.bind("move", Binding::Key(KeyCode::KeyD));
+        input.bind("move", Binding::GamepadAxis { axis: GamepadAxis::LeftX, positive: true });
+        input.key_event(KeyCode::KeyD, ElementState::Pressed);
+        input.gamepad_axis(GamepadAxis::LeftX, 0.8);
+        input.end_frame();
+        input.clear_keyboard();
+        assert!(input.held("move") && !input.released("move"));
+        input.clear_gamepad();
+        assert!(!input.held("move") && input.released("move"));
+        assert_eq!(input.strength("move"), 0.0);
+        input.end_frame();
+        input.clear_gamepad();
+        input.clear_keyboard();
+        assert!(!input.released("move"));
+    }
+}
