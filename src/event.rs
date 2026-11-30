@@ -13,6 +13,7 @@ struct EventChannel<T> {
 trait ErasedChannel {
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn dispatch(&mut self, world: &mut World);
+    fn clear_pending(&mut self);
 }
 
 impl<T: 'static> ErasedChannel for EventChannel<T> {
@@ -26,6 +27,10 @@ impl<T: 'static> ErasedChannel for EventChannel<T> {
                 listener(&event, world);
             }
         }
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending.clear();
     }
 }
 
@@ -64,6 +69,13 @@ impl EventEmitter {
     pub fn dispatch(&mut self, world: &mut World) {
         for channel in self.channels.values_mut() {
             channel.dispatch(world);
+        }
+    }
+
+    /// 清空待分发事件，保留监听器。
+    pub fn clear_pending(&mut self) {
+        for channel in self.channels.values_mut() {
+            channel.clear_pending();
         }
     }
 }

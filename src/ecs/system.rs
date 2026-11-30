@@ -18,6 +18,7 @@ use crate::ecs::{
     entity::EntityId,
     world::{ComponentRegistry, World},
 };
+use crate::event::EventEmitter;
 
 /// 描述一次查询要取出的数据。
 ///
@@ -502,7 +503,7 @@ impl<'w, D: QueryDataMut> QueryMut<'w, D> {
 
 /// 系统执行的阶段
 ///
-/// 调度器运行系统时，将会按顺序执行每个阶段，在每个阶段内自动并行执行系统。
+/// 调度器按阶段顺序执行系统，并在每个阶段结束后分发事件。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Input,
@@ -519,7 +520,7 @@ pub struct System {
     pub name: &'static str,
     pub phase: Phase,
     pub access: Access,
-    pub run: Box<dyn FnMut(&mut World)>,
+    pub run: Box<dyn FnMut(&mut World, &mut EventEmitter)>,
 }
 
 #[cfg(test)]

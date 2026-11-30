@@ -1,4 +1,5 @@
 use crate::ecs::{access::Access, command::WorldCommands, system::*, world::World};
+use crate::event::EventEmitter;
 
 pub struct Scheduler {
     systems: [Vec<System>; PHASE_COUNT],
@@ -21,7 +22,7 @@ impl Scheduler {
         mut system: F,
     ) where
         D: QueryDataMut,
-        F: for<'w> FnMut(QueryMut<'w, D>, &mut WorldCommands) + 'static,
+        F: for<'w> FnMut(QueryMut<'w, D>, &mut WorldCommands, &mut EventEmitter) + 'static,
     {
         let mut access = Access::new();
         D::access(&mut access); // 这个函数是把D的访问集加到参数上
@@ -30,12 +31,12 @@ impl Scheduler {
             name,
             phase,
             access,
-            run: Box::new(move |world| {
+            run: Box::new(move |world, events| {
                 let mut commands = WorldCommands::new();
 
                 {
                     let query = world.query_mut::<D>();
-                    system(query, &mut commands);
+                    system(query, &mut commands, events);
                 }
 
                 commands.apply(world);
@@ -45,16 +46,18 @@ impl Scheduler {
         self.sorted = false;
     }
 
-    pub fn run(&mut self, world: &mut World) {
+    /// 依次执行各阶段；每个系统后应用命令，每个阶段后分发事件。
+    pub fn run(&mut self, world: &mut World, events: &mut EventEmitter) {
         // if !self.sorted {
         //     self.sort();
         // }
         // 先普通顺序执行先，以后再考虑自动并行执行
         // 一日不把这个整个&mut World拆了，就一日别想并行
-        for i in 0..PHASE_COUNT {
-            for system in &mut self.systems[i] {
-                (system.run)(world);
+        for phase_systems in &mut self.systems {
+            for system in phase_systems {
+                (system.run)(world, events);
             }
+            events.dispatch(world);
         }
     }
 
@@ -100,7 +103,7 @@ mod tests {
             "spawn",
             Phase::Update,
             Access::new().write::<Tag>(),
-            |_query, commands| {
+            |_query, commands, _events| {
                 commands.push(|world| {
                     let entity = world.spawn();
                     world.insert(entity, Tag(1));
@@ -108,7 +111,7 @@ mod tests {
             },
         );
 
-        schedule.run(&mut world);
+        schedule.run(&mut world, &mut EventEmitter::new());
 
         assert_eq!(world.query::<&Tag>().iter().count(), 1);
     }
@@ -122,7 +125,7 @@ mod tests {
             "spawn",
             Phase::Update,
             Access::new().write::<Tag>(),
-            |_query, commands| {
+            |_query, commands, _events| {
                 commands.push(|world| {
                     let entity = world.spawn();
                     world.insert(entity, Tag(7));
@@ -134,7 +137,7 @@ mod tests {
             "observe",
             Phase::Update,
             Access::new(),
-            |mut query, _commands| {
+            |mut query, _commands, _events| {
                 let mut seen = 0;
 
                 query.for_each(|tag| {
@@ -146,7 +149,7 @@ mod tests {
             },
         );
 
-        schedule.run(&mut world);
+        schedule.run(&mut world, &mut EventEmitter::new());
     }
 
     #[test]
@@ -158,7 +161,7 @@ mod tests {
             "spawn",
             Phase::Update,
             Access::new().write::<Tag>(),
-            |_query, commands| {
+            |_query, commands, _events| {
                 commands.push(|world| {
                     let entity = world.spawn();
                     world.insert(entity, Tag(1));
@@ -166,10 +169,10 @@ mod tests {
             },
         );
 
-        schedule.run(&mut world);
+        schedule.run(&mut world, &mut EventEmitter::new());
         assert_eq!(world.query::<&Tag>().iter().count(), 1);
 
-        schedule.run(&mut world);
+        schedule.run(&mut world, &mut EventEmitter::new());
         assert_eq!(world.query::<&Tag>().iter().count(), 2);
     }
 
@@ -185,7 +188,7 @@ mod tests {
             "despawn",
             Phase::Update,
             Access::new().write::<Tag>(),
-            |mut query, commands| {
+            |mut query, commands, _events| {
                 let mut target = None;
 
                 query.for_each_with_entity(|entity, _| {
@@ -200,7 +203,7 @@ mod tests {
             },
         );
 
-        schedule.run(&mut world);
+        schedule.run(&mut world, &mut EventEmitter::new());
 
         assert!(!world.is_alive(entity));
         assert_eq!(world.query::<&Tag>().iter().count(), 0);
@@ -214,7 +217,7 @@ mod tests {
             "movement",
             Phase::Update,
             Access::new().read::<Tag>(),
-            |_query, _commands| {},
+            |_query, _commands, _events| {},
         );
 
         let system = &schedule.systems[Phase::Update as usize][0];
@@ -228,11 +231,55 @@ mod tests {
     fn add_system_stores_system_in_phase() {
         let mut schedule = Scheduler::new();
 
-        schedule.add_system::<&Tag, _>("input", Phase::Input, Access::new(), |_, _| {});
-        schedule.add_system::<&Tag, _>("update", Phase::Update, Access::new(), |_, _| {});
+        schedule.add_system::<&Tag, _>("input", Phase::Input, Access::new(), |_, _, _| {});
+        schedule.add_system::<&Tag, _>("update", Phase::Update, Access::new(), |_, _, _| {});
 
         assert_eq!(schedule.systems[Phase::Input as usize].len(), 1);
         assert_eq!(schedule.systems[Phase::Update as usize].len(), 1);
         assert_eq!(schedule.systems[Phase::Physics as usize].len(), 0);
+    }
+
+    #[test]
+    fn events_are_dispatched_after_phase_and_commands() {
+        struct UpdateTag(u32);
+
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, Tag(1));
+        let mut events = EventEmitter::new();
+        events.on::<UpdateTag>(move |event, world| {
+            let tag = world.get_mut::<Tag>(entity).unwrap();
+            assert_eq!(tag.0, 2);
+            tag.0 = event.0;
+        });
+        let mut schedule = Scheduler::new();
+        schedule.add_system::<&Tag, _>(
+            "emit",
+            Phase::Update,
+            Access::new(),
+            move |_query, commands, events| {
+                events.emit(UpdateTag(3));
+                commands.push(move |world| world.get_mut::<Tag>(entity).unwrap().0 = 2);
+            },
+        );
+        schedule.add_system::<&Tag, _>(
+            "same_phase",
+            Phase::Update,
+            Access::new(),
+            move |mut query, _, _| {
+                assert_eq!(query.get(entity).unwrap().0, 2);
+            },
+        );
+        schedule.add_system::<&Tag, _>(
+            "next_phase",
+            Phase::Physics,
+            Access::new(),
+            move |mut query, _, _| {
+                assert_eq!(query.get(entity).unwrap().0, 3);
+            },
+        );
+
+        schedule.run(&mut world, &mut events);
+        assert_eq!(world.get::<Tag>(entity).unwrap().0, 3);
     }
 }

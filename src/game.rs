@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     ecs::{scheduler::Scheduler, world::World},
+    event::EventEmitter,
     render::{
         pass::{PassChain, clear::ClearPass, triangle::TrianglePass},
         renderer::Renderer,
@@ -22,6 +23,7 @@ pub struct Game {
     name: String,
     scheduler: Scheduler,
     world: World,
+    events: EventEmitter,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
 }
@@ -32,6 +34,7 @@ impl Game {
             name: s_name,
             scheduler: Scheduler::new(),
             world: World::new(),
+            events: EventEmitter::new(),
             window: None,
             renderer: None,
         }
@@ -43,12 +46,14 @@ impl Game {
             name: s_name,
             scheduler: Scheduler::new(),
             world: world,
+            events: EventEmitter::new(),
             window: None,
             renderer: None,
         }
     }
 
     pub fn replace_world(&mut self, world: World) -> World {
+        self.events.clear_pending();
         std::mem::replace(&mut self.world, world)
     }
 
@@ -58,6 +63,14 @@ impl Game {
 
     pub fn world_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+
+    pub fn scheduler_mut(&mut self) -> &mut Scheduler {
+        &mut self.scheduler
+    }
+
+    pub fn events_mut(&mut self) -> &mut EventEmitter {
+        &mut self.events
     }
 }
 
@@ -110,6 +123,7 @@ impl ApplicationHandler for Game {
             }
 
             WindowEvent::RedrawRequested => {
+                self.scheduler.run(&mut self.world, &mut self.events);
                 if let Some(renderer) = &mut self.renderer {
                     renderer.render();
                 }
@@ -144,5 +158,38 @@ impl ApplicationHandler for Game {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ecs::component::Component;
+
+    struct Counter(u32);
+    impl Component for Counter {}
+
+    struct Increment;
+
+    #[test]
+    fn replacing_world_discards_pending_events_but_keeps_listeners() {
+        let mut game = Game::new("test");
+        let old_entity = game.world_mut().spawn();
+        let mut next = World::new();
+        let new_entity = next.spawn();
+        assert_eq!(old_entity, new_entity);
+        next.insert(new_entity, Counter(0));
+
+        game.events_mut().on::<Increment>(move |_, world| {
+            world.get_mut::<Counter>(new_entity).unwrap().0 += 1;
+        });
+        game.events_mut().emit(Increment);
+        game.replace_world(next);
+        game.scheduler.run(&mut game.world, &mut game.events);
+        assert_eq!(game.world().get::<Counter>(new_entity).unwrap().0, 0);
+
+        game.events_mut().emit(Increment);
+        game.scheduler.run(&mut game.world, &mut game.events);
+        assert_eq!(game.world().get::<Counter>(new_entity).unwrap().0, 1);
     }
 }

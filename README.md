@@ -9,9 +9,11 @@
 - [x] Entity系统
 - [x] Component系统
 - [x] System查询
-- [ ] System运行
+- [x] System顺序运行与阶段末事件分发
 - [ ] System并行运行
 - [ ] System自动拓扑排序
+
+`Game` 在重绘时按阶段运行 system；每个 system 后应用 `WorldCommands`，每个阶段结束后分发事件。通过 `scheduler_mut()` 注册 system，通过 `events_mut()` 注册监听器和发送事件。替换 World 会清空待分发事件，但保留 system 和监听器；调用方须自行更新它们捕获的旧实体 ID。
 
 ### 渲染器
 
