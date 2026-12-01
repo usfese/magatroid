@@ -8,6 +8,8 @@
 cargo check --workspace --all-targets
 ```
 
+用户文档：[输入、时间与 ECS 使用指南](docs/user-guide.md)。
+
 ## TODO
 
 ### Demo
