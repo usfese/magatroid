@@ -1,7 +1,11 @@
 [package]
-name = "rgame"
+name = "magatroid"
 version = "0.1.0"
 edition = "2024"
+
+[workspace]
+members = ["demo"]
+resolver = "3"
 
 [dependencies]
 ash = { version = "0.38.0+1.3.281", default-features = false, features = [

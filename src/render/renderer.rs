@@ -139,7 +139,7 @@ impl Renderer {
                 .to_vec();
             extension_names.push(debug_utils::NAME.as_ptr());
 
-            let application_name = c"rgame";
+            let application_name = c"magatroid";
             let app_info = vk::ApplicationInfo::default()
                 .application_name(application_name)
                 .application_version(0)
@@ -239,6 +239,7 @@ impl Renderer {
     pub fn set_passes(&mut self, passes: PassChain) {
         unsafe { self.device.device_wait_idle().expect("device idle") };
         self.passes = passes;
+        self.passes.on_resize(self.swapchain_extent, self.swapchain_format);
     }
 
     pub fn extent(&self) -> vk::Extent2D {
@@ -431,8 +432,8 @@ impl Renderer {
     }
 
     /// 渲染并呈现一帧。
-    pub fn render(&mut self, offset: [f32; 2]) {
-        match unsafe { self.render_frame(offset) } {
+    pub fn render(&mut self) {
+        match unsafe { self.render_frame() } {
             Ok(()) => {}
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::SUBOPTIMAL_KHR) => {
                 unsafe {
@@ -444,7 +445,7 @@ impl Renderer {
         }
     }
 
-    unsafe fn render_frame(&mut self, offset: [f32; 2]) -> Result<(), vk::Result> {
+    unsafe fn render_frame(&mut self) -> Result<(), vk::Result> {
         unsafe {
             let frame = self.frame_index;
             let fence = self.in_flight_fences[frame];
@@ -501,7 +502,6 @@ impl Renderer {
                 extent,
                 color_view,
                 color_format: self.swapchain_format,
-                offset,
             };
 
             let mut rendered_color = false;

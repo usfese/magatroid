@@ -1,7 +1,7 @@
 //! 游戏模块。
 //! 包含[`Game`]。
 use std::{
-    cell::{Cell, Ref, RefCell, RefMut},
+    cell::{Ref, RefCell, RefMut},
     rc::Rc,
     sync::Arc,
 };
@@ -10,10 +10,7 @@ use crate::{
     ecs::{scheduler::Scheduler, world::World},
     event::EventEmitter,
     input::{InputSystem, gamepad::GamepadBackend},
-    render::{
-        pass::{PassChain, clear::ClearPass, triangle::TrianglePass},
-        renderer::Renderer,
-    },
+    render::{pass::PassChain, renderer::Renderer},
     time::Time,
 };
 use winit::{
@@ -34,7 +31,7 @@ pub struct Game {
     gamepad: Option<GamepadBackend>,
     focused: bool,
     time: Rc<RefCell<Time>>,
-    triangle_offset: Rc<Cell<[f32; 2]>>,
+    passes: Option<PassChain>,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
 }
@@ -50,7 +47,7 @@ impl Game {
             gamepad: None,
             focused: true,
             time: Rc::new(RefCell::new(Time::new())),
-            triangle_offset: Rc::new(Cell::new([0.0; 2])),
+            passes: Some(PassChain::new()),
             window: None,
             renderer: None,
         }
@@ -67,7 +64,7 @@ impl Game {
             gamepad: None,
             focused: true,
             time: Rc::new(RefCell::new(Time::new())),
-            triangle_offset: Rc::new(Cell::new([0.0; 2])),
+            passes: Some(PassChain::new()),
             window: None,
             renderer: None,
         }
@@ -98,7 +95,7 @@ impl Game {
         self.input.borrow_mut()
     }
 
-    pub(crate) fn input_handle(&self) -> Rc<RefCell<InputSystem>> {
+    pub fn input_handle(&self) -> Rc<RefCell<InputSystem>> {
         Rc::clone(&self.input)
     }
 
@@ -110,18 +107,26 @@ impl Game {
         self.time.borrow_mut()
     }
 
-    pub(crate) fn time_handle(&self) -> Rc<RefCell<Time>> {
+    pub fn time_handle(&self) -> Rc<RefCell<Time>> {
         Rc::clone(&self.time)
     }
 
-    pub(crate) fn triangle_offset(&self) -> Rc<Cell<[f32; 2]>> {
-        Rc::clone(&self.triangle_offset)
+    /// 设置渲染 pass 链；窗口创建后替换时会先等待设备空闲。
+    pub fn set_passes(&mut self, passes: PassChain) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_passes(passes);
+        } else {
+            self.passes = Some(passes);
+        }
     }
 }
 
 // 和winit库有关的代码
 impl ApplicationHandler for Game {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
         let attributes = Window::default_attributes()
             .with_title(self.name.as_str())
             .with_inner_size(winit::dpi::LogicalSize::new(
@@ -141,10 +146,7 @@ impl ApplicationHandler for Game {
 
         let mut renderer = Renderer::new(&window).expect("Vulkan renderer");
 
-        let mut passes = PassChain::new();
-        passes.push(ClearPass::new([0.05, 0.07, 0.12, 1.0]));
-        passes.push(TrianglePass::new());
-        renderer.set_passes(passes);
+        renderer.set_passes(self.passes.take().unwrap_or_default());
 
         self.window = Some(Arc::clone(&window));
         self.renderer = Some(renderer);
@@ -183,7 +185,7 @@ impl ApplicationHandler for Game {
                 self.scheduler.run(&mut self.world, &mut self.events);
                 self.input.borrow_mut().end_frame();
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.render(self.triangle_offset.get());
+                    renderer.render();
                 }
             }
 
@@ -271,74 +273,4 @@ mod tests {
         assert_eq!(game.world().get::<Counter>(new_entity).unwrap().0, 1);
     }
 
-    #[test]
-    fn movement_system_updates_render_offset_and_stops_on_release() {
-        let mut game = Game::new("test");
-        crate::demo::install(&mut game);
-
-        game.input
-            .borrow_mut()
-            .key_event(KeyCode::ArrowRight, ElementState::Pressed);
-        game.time_mut().game_mut().advance(std::time::Duration::from_millis(500));
-        game.scheduler.run(&mut game.world, &mut game.events);
-        let position = game
-            .world
-            .query::<&crate::demo::Position>()
-            .iter()
-            .next()
-            .unwrap()
-            .0;
-        assert!((position[0] - 0.3).abs() < 0.0001);
-        assert_eq!(game.triangle_offset.get(), position.to_array());
-
-        game.input
-            .borrow_mut()
-            .key_event(KeyCode::ArrowRight, ElementState::Released);
-        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
-        game.scheduler.run(&mut game.world, &mut game.events);
-        let stopped = game
-            .world
-            .query::<&crate::demo::Position>()
-            .iter()
-            .next()
-            .unwrap()
-            .0;
-        assert_eq!(stopped, position);
-        assert_eq!(game.triangle_offset.get(), stopped.to_array());
-    }
-
-    #[test]
-    fn movement_uses_scaled_and_paused_game_time() {
-        let mut game = Game::new("test");
-        crate::demo::install(&mut game);
-        game.input_mut().key_event(KeyCode::ArrowRight, ElementState::Pressed);
-        game.time_mut().game_mut().set_scale(0.5);
-        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
-        game.scheduler.run(&mut game.world, &mut game.events);
-        assert!((game.triangle_offset.get()[0] - 0.3).abs() < 0.0001);
-
-        game.time_mut().game_mut().pause();
-        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
-        game.scheduler.run(&mut game.world, &mut game.events);
-        assert!((game.triangle_offset.get()[0] - 0.3).abs() < 0.0001);
-    }
-
-    #[test]
-    fn movement_accepts_wasd_and_analog_stick() {
-        use crate::input::GamepadAxis;
-
-        let mut game = Game::new("test");
-        crate::demo::install(&mut game);
-        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
-        game.input_mut()
-            .key_event(KeyCode::KeyA, ElementState::Pressed);
-        game.scheduler.run(&mut game.world, &mut game.events);
-        assert!((game.triangle_offset.get()[0] + 0.6).abs() < 0.0001);
-
-        game.input_mut()
-            .key_event(KeyCode::KeyA, ElementState::Released);
-        game.input_mut().gamepad_axis(GamepadAxis::LeftX, 0.6);
-        game.scheduler.run(&mut game.world, &mut game.events);
-        assert!((game.triangle_offset.get()[0] + 0.3).abs() < 0.0001);
-    }
 }

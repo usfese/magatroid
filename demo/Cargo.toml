@@ -1,0 +1,10 @@
+[package]
+name = "magatroid-demo"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+magatroid = { path = ".." }
+glam = "0.34.3"
+winit = { version = "0.30.13", features = ["rwh_06"] }
+ash = { version = "0.38.0+1.3.281", default-features = false, features = ["linked", "debug", "std"] }

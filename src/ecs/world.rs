@@ -13,7 +13,9 @@ use crate::ecs::{
     system::{Query, QueryData, QueryDataMut, QueryMut},
 };
 
-pub(crate) struct ComponentRegistry {
+/// 查询内部使用的组件注册表；世界中的注册表不对外暴露。
+#[doc(hidden)]
+pub struct ComponentRegistry {
     storages: HashMap<TypeId, Box<dyn ErasedStorage>>,
 }
 
@@ -173,7 +175,10 @@ impl World {
         &self.components
     }
 
-    pub(crate) fn query<D: QueryData>(&self) -> Query<'_, D> {
+    /// 创建只读查询；可同时保留多个只读查询。
+    ///
+    /// 支持组件共享引用及其元组；缺少任一组件类型时查询结果为空。
+    pub fn query<D: QueryData>(&self) -> Query<'_, D> {
         Query::new(self)
     }
 
@@ -184,8 +189,8 @@ impl World {
     /// 创建一次可变查询。
     ///
     /// 查询持有 `&mut World`，因此查询存活期间不能修改世界结构
-    /// （spawn/despawn/insert/remove）。
-    pub(crate) fn query_mut<D: QueryDataMut>(&mut self) -> QueryMut<'_, D> {
+    /// （spawn/despawn/insert/remove）。重复访问同一组件类型或使用嵌套元组会 panic。
+    pub fn query_mut<D: QueryDataMut>(&mut self) -> QueryMut<'_, D> {
         QueryMut::new(self)
     }
 }

@@ -11,7 +11,9 @@ const INVALID: u32 = u32::MAX;
 /// 每种组件类型在 [`crate::ecs::world::World`] 中拥有独立的存储。
 pub trait Component: Any + Send + Sync {}
 
-pub(crate) trait ErasedStorage: Any + Send + Sync {
+/// 查询内部使用的类型擦除存储接口，不提供世界组件存储的访问入口。
+#[doc(hidden)]
+pub trait ErasedStorage: Any + Send + Sync {
     fn remove_entity(&mut self, entity: EntityId);
     fn as_any(&self) -> &dyn Any;
     fn as_mut_any(&mut self) -> &mut dyn Any;
@@ -26,14 +28,16 @@ pub(crate) trait ErasedStorage: Any + Send + Sync {
 /// - `data`：以 `dense_index` 为索引，存储实际的组件数据。
 ///
 /// `entities` 和 `data` 始终保持一一对应，具有相同的长度。
-pub(crate) struct Storage<T: Component> {
+/// 此类型仅用于查询的关联类型；其操作由 ECS 内部管理。
+#[doc(hidden)]
+pub struct Storage<T: Component> {
     sparse: Vec<u32>,
     entities: Vec<EntityId>,
     data: Vec<T>,
 }
 
 impl<T: Component> Storage<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sparse: Vec::new(),
             entities: Vec::new(),
@@ -41,7 +45,7 @@ impl<T: Component> Storage<T> {
         }
     }
 
-    pub fn dense_index_of(&self, entity: EntityId) -> Option<usize> {
+    pub(crate) fn dense_index_of(&self, entity: EntityId) -> Option<usize> {
         let slot = entity.slot() as usize;
         let &dense_index = self.sparse.get(slot)?;
 
@@ -58,17 +62,17 @@ impl<T: Component> Storage<T> {
         Some(dense_index)
     }
 
-    pub fn contains(&self, entity: EntityId) -> bool {
+    pub(crate) fn contains(&self, entity: EntityId) -> bool {
         self.dense_index_of(entity).is_some()
     }
 
     /// 该 Storage 中所有实体的列表（稠密顺序）。
     #[inline]
-    pub fn entities(&self) -> &[EntityId] {
+    pub(crate) fn entities(&self) -> &[EntityId] {
         &self.entities
     }
 
-    pub fn insert(&mut self, entity: EntityId, component: T) {
+    pub(crate) fn insert(&mut self, entity: EntityId, component: T) {
         let slot = entity.slot() as usize;
 
         if self.sparse.len() <= slot {
@@ -87,17 +91,17 @@ impl<T: Component> Storage<T> {
         self.data.push(component);
     }
 
-    pub fn get(&self, entity: EntityId) -> Option<&T> {
+    pub(crate) fn get(&self, entity: EntityId) -> Option<&T> {
         let dense_index = self.dense_index_of(entity)?;
         Some(&self.data[dense_index])
     }
 
-    pub fn get_mut(&mut self, entity: EntityId) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, entity: EntityId) -> Option<&mut T> {
         let dense_index = self.dense_index_of(entity)?;
         Some(&mut self.data[dense_index])
     }
 
-    pub fn remove(&mut self, entity: EntityId) -> Option<T> {
+    pub(crate) fn remove(&mut self, entity: EntityId) -> Option<T> {
         let dense_index = self.dense_index_of(entity)?;
 
         let last_index = self.data.len() - 1;

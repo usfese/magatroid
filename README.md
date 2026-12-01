@@ -1,6 +1,12 @@
-# rgame
+# magatroid
 
-这是一个rust游戏，为未来的magatroid通用游戏引擎作基底。
+使用 Rust 开发的通用游戏引擎，包含 ECS、输入、时间和 Vulkan 渲染模块。
+
+根目录是 `magatroid` 库 crate，`demo/` 是依赖该库的独立可执行 crate。检查整个工作区：
+
+```sh
+cargo check --workspace --all-targets
+```
 
 ## TODO
 
@@ -12,7 +18,7 @@
 - [x] 将实体位置传给 `TrianglePass`，用方向键控制三角形移动
 - [x] 验证松键后停止移动，以及窗口尺寸变化后的渲染
 
-运行 `cargo run` 后使用方向键、WASD、手柄方向键或左摇杆移动三角形；F11 切换全屏。窗口失焦时释放输入。
+运行 `cargo run -p magatroid-demo` 后使用方向键、WASD、手柄方向键或左摇杆移动三角形；F11 切换全屏。窗口失焦时释放输入。
 
 ### 输入
 
@@ -63,11 +69,11 @@
 - [ ] 全局光照
 - [ ] 光追反射
 
-三角形 shader 源码位于 `src/render/pass/shaders/`。修改后，用以下命令更新随程序内嵌的 SPIR-V：
+三角形 shader 源码位于 `demo/src/shaders/`。修改后，用以下命令更新随程序内嵌的 SPIR-V：
 
 ```sh
-glslc --target-env=vulkan1.3 src/render/pass/shaders/triangle.vert -o src/render/pass/shaders/triangle.vert.spv
-glslc --target-env=vulkan1.3 src/render/pass/shaders/triangle.frag -o src/render/pass/shaders/triangle.frag.spv
+glslc --target-env=vulkan1.3 demo/src/shaders/triangle.vert -o demo/src/shaders/triangle.vert.spv
+glslc --target-env=vulkan1.3 demo/src/shaders/triangle.frag -o demo/src/shaders/triangle.frag.spv
 ```
 
 ### 底层技术支持

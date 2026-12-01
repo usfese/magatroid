@@ -20,6 +20,16 @@ use crate::ecs::{
 };
 use crate::event::EventEmitter;
 
+// 查询实现由库控制，避免外部实现绕过组件访问和借用约束。
+mod sealed {
+    pub trait QueryData {}
+    pub trait QueryDataMut {}
+}
+
+impl<T: Component> sealed::QueryData for &T {}
+impl<T: Component> sealed::QueryDataMut for &T {}
+impl<T: Component> sealed::QueryDataMut for &mut T {}
+
 /// 描述一次查询要取出的数据。
 ///
 /// 目前的实现者：
@@ -32,7 +42,8 @@ use crate::event::EventEmitter;
 /// [`QueryData::Item`] 是带生命周期参数的 GAT：`Item<'w>` 中的 `'w` 只与 [`World`] 的
 /// 借用绑定，与 `Self` 自身的生命周期无关。因此 `Query<(&'a T, &'b U)>` 里的 `'a`、`'b`
 /// 可以随便填（甚至是 `'static`），取出来的数据依然只在 `World` 被借用期间有效。
-pub(crate) trait QueryData {
+/// 此 trait 由库实现，不支持外部实现。
+pub trait QueryData: sealed::QueryData {
     /// 从单个实体上取出的数据。
     type Item<'w>;
 
@@ -87,7 +98,8 @@ impl<T: Component> QueryData for &T {
 ///
 /// 同一个查询中不能重复出现同一个组件类型（包括 `&T` 与 `&mut T` 混用），
 /// 否则构造查询时会 panic。
-pub(crate) trait QueryDataMut {
+/// 此 trait 由库实现，不支持外部实现；不支持嵌套元组。
+pub trait QueryDataMut: sealed::QueryDataMut {
     /// 从单个实体上取出的数据。
     type Item<'w>;
 
@@ -186,6 +198,8 @@ impl<T: Component> QueryDataMut for &T {
 
 macro_rules! impl_query_data {
     ($($T:ident => $index:tt),+) => {
+        impl<$($T: QueryData),+> sealed::QueryData for ($($T,)+) {}
+
         impl<$($T: QueryData),+> QueryData for ($($T,)+) {
             type Item<'w> = ($($T::Item<'w>,)+);
             type Fetch<'w> = ($($T::Fetch<'w>,)+);
@@ -247,6 +261,8 @@ fn assert_distinct(type_ids: &[TypeId]) {
 
 macro_rules! impl_query_data_mut {
     ($($T:ident => $fetch:ident => $index:tt),+) => {
+        impl<$($T: QueryDataMut),+> sealed::QueryDataMut for ($($T,)+) {}
+
         impl<$($T: QueryDataMut),+> QueryDataMut for ($($T,)+) {
             type Item<'w> = ($($T::Item<'w>,)+);
             type Fetch<'w> = ($($T::Fetch<'w>,)+);
@@ -319,7 +335,7 @@ impl_query_data_mut!(A => a => 0, B => b => 1, C => c => 2, D => d => 3, E => e 
 ///
 /// 由 [`World::query`] 创建，只借用 `World` 的共享引用，
 /// 因此可以同时存在多个 `Query`（只读查询之间不会冲突）。
-pub(crate) struct Query<'w, D: QueryData> {
+pub struct Query<'w, D: QueryData> {
     fetch: Option<D::Fetch<'w>>,
 }
 
@@ -327,7 +343,7 @@ pub(crate) struct Query<'w, D: QueryData> {
 ///
 /// 内部持有构造查询时借出的 Storage 和一个驱动 Storage 的实体列表切片，
 /// 遍历时用其余 Storage 做过滤。
-pub(crate) struct QueryIter<'w, D: QueryData> {
+pub struct QueryIter<'w, D: QueryData> {
     fetch: Option<D::Fetch<'w>>,
     entities: std::slice::Iter<'w, EntityId>,
 }
@@ -335,7 +351,7 @@ pub(crate) struct QueryIter<'w, D: QueryData> {
 /// [`Query::iter_with_entities`] 返回的迭代器。
 ///
 /// 与 [`QueryIter`] 相同，但同时产出实体 ID。
-pub(crate) struct QueryIterWithEntities<'w, D: QueryData> {
+pub struct QueryIterWithEntities<'w, D: QueryData> {
     inner: QueryIter<'w, D>,
 }
 
@@ -427,7 +443,7 @@ impl<'w, D: QueryData> Iterator for QueryIterWithEntities<'w, D> {
 /// 全部 Storage。因此查询存活期间不能 spawn/despawn、插入或删除组件。
 ///
 /// 同一个查询中重复访问同一组件类型会在构造时 panic。
-pub(crate) struct QueryMut<'w, D: QueryDataMut> {
+pub struct QueryMut<'w, D: QueryDataMut> {
     storages: Option<D::Fetch<'w>>,
     entities: Vec<EntityId>,
 }

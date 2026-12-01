@@ -2,22 +2,23 @@
 //!
 //! shader 修改后，使用 `glslc --target-env=vulkan1.3` 重新生成相邻的 `.spv` 文件。
 
-use std::io::Cursor;
+use std::{cell::Cell, io::Cursor, rc::Rc};
 
 use ash::{Device, vk};
 
-use super::{FrameContext, Pass, PassKind};
+use magatroid::render::pass::{FrameContext, Pass, PassKind};
 
 const VERTEX_SHADER: &[u8] = include_bytes!("shaders/triangle.vert.spv");
 const FRAGMENT_SHADER: &[u8] = include_bytes!("shaders/triangle.frag.spv");
 
 pub struct TrianglePass {
     pipeline: Option<TrianglePipeline>,
+    offset: Rc<Cell<[f32; 2]>>,
 }
 
 impl TrianglePass {
-    pub fn new() -> Self {
-        Self { pipeline: None }
+    pub fn new(offset: Rc<Cell<[f32; 2]>>) -> Self {
+        Self { pipeline: None, offset }
     }
 }
 
@@ -55,7 +56,7 @@ impl Pass for TrianglePass {
                 vk::PipelineBindPoint::GRAPHICS,
                 pipeline.pipeline,
             );
-            let [x, y] = ctx.offset;
+            let [x, y] = self.offset.get();
             let [x0, x1, x2, x3] = x.to_ne_bytes();
             let [y0, y1, y2, y3] = y.to_ne_bytes();
             ctx.device.cmd_push_constants(

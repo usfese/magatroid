@@ -10,7 +10,6 @@
 //! 目前按注册顺序串行执行，不做帧图或依赖排序。
 
 pub mod clear;
-pub mod triangle;
 
 use ash::{Device, vk};
 
@@ -29,8 +28,6 @@ pub struct FrameContext<'a> {
     pub color_view: vk::ImageView,
     /// 本帧 swapchain 图像的颜色格式。
     pub color_format: vk::Format,
-    /// 三角形在裁剪空间中的位置偏移。
-    pub offset: [f32; 2],
 }
 
 /// pass 的类型，决定渲染器如何封装它。
