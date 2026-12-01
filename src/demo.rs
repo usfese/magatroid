@@ -69,7 +69,7 @@ pub(crate) fn install(game: &mut Game) {
     game.world_mut().insert(entity, Position::default());
 
     let input = game.input_handle();
-    let frame_time = game.frame_time();
+    let time = game.time_handle();
     let offset = game.triangle_offset();
     game.scheduler_mut().add_system::<&mut Position, _>(
         "triangle_movement",
@@ -77,9 +77,10 @@ pub(crate) fn install(game: &mut Game) {
         Access::new(),
         move |mut query, _commands, _events| {
             let direction = input.borrow().get_vector(left, right, up, down, 0.2);
+            let delta_time = time.borrow().game().delta().as_secs_f32();
             let mut render_offset = [0.0; 2];
             query.for_each(|position| {
-                position.0 += direction * SPEED * frame_time.get();
+                position.0 += direction * SPEED * delta_time;
                 render_offset = position.0.to_array();
             });
             offset.set(render_offset);

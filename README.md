@@ -24,6 +24,12 @@
 
 游戏通过 `Game::input_mut()` 配置动作；动作名用 `StringId::new` 转换一次并缓存，绑定和查询均使用 `StringId`。`get_vector` 分别计算键盘、鼠标和手柄的方向，取长度最大的设备；长度相同时依次优先键盘、鼠标、手柄。同一设备的相反方向相抵，应用圆形死区。手柄使用 `gilrs`：首个产生有效输入的手柄获得控制权，断开后等待其他手柄输入；Linux 编译需要 `libudev` 开发文件。
 
+### 时间
+
+`Game::time()` / `time_mut()` 访问共享时间：`real_delta`、`real_elapsed` 不受游戏倍率影响；`game()` 的 `Clock` 支持倍率、暂停及累计时间。独立 `Clock` 可用真实帧间隔手动推进。真实时间包含窗口失焦时段；游戏时间失焦暂停，恢复后的首帧不计入失焦间隔。
+
+`Timer` 支持单次和循环，`tick(Duration)` 返回本次完成次数；`Stopwatch` 用于累计计时。时间值使用 `std::time::Duration`，可按需转换为秒、毫秒或纳秒。
+
 ### ECS
 
 - [x] Entity系统

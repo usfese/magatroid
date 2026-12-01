@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::Vec2;
-use winit::{event::{ElementState, MouseButton}, keyboard::KeyCode};
+use winit::{
+    event::{ElementState, MouseButton},
+    keyboard::KeyCode,
+};
 
 use crate::string_id::StringId;
 
@@ -43,7 +46,10 @@ pub enum Binding {
     Mouse(MouseButton),
     GamepadButton(GamepadButton),
     /// 使用轴的正半轴或负半轴；强度始终为 0 到 1。
-    GamepadAxis { axis: GamepadAxis, positive: bool },
+    GamepadAxis {
+        axis: GamepadAxis,
+        positive: bool,
+    },
 }
 
 #[derive(Default)]
@@ -171,7 +177,11 @@ impl InputSystem {
 
     /// 轴值限定在 -1 到 1；非有限值视为零。
     pub fn gamepad_axis(&mut self, axis: GamepadAxis, value: f32) {
-        let value = if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
+        let value = if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
         let current = &mut self.axes[axis as usize];
         if *current != value {
             *current = value;
@@ -275,7 +285,11 @@ impl InputSystem {
             }
         }
         let length = vector.length();
-        let deadzone = if deadzone.is_finite() { deadzone.clamp(0.0, 1.0) } else { 0.0 };
+        let deadzone = if deadzone.is_finite() {
+            deadzone.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if length <= deadzone || deadzone >= 1.0 {
             Vec2::ZERO
         } else {

@@ -66,9 +66,7 @@ fn active_axis(axis: Axis, value: f32) -> bool {
 fn is_activity(event: EventType) -> bool {
     match event {
         EventType::ButtonPressed(button, _) => active_button(button),
-        EventType::ButtonChanged(button, value, _) => {
-            trigger_axis(button).is_some() && value > 0.2
-        }
+        EventType::ButtonChanged(button, value, _) => trigger_axis(button).is_some() && value > 0.2,
         EventType::AxisChanged(axis, value, _) => active_axis(axis, value),
         _ => false,
     }

@@ -1,6 +1,10 @@
 //! 游戏模块。
 //! 包含[`Game`]。
-use std::{cell::{Cell, RefCell, RefMut}, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, Ref, RefCell, RefMut},
+    rc::Rc,
+    sync::Arc,
+};
 
 use crate::{
     ecs::{scheduler::Scheduler, world::World},
@@ -10,7 +14,7 @@ use crate::{
         pass::{PassChain, clear::ClearPass, triangle::TrianglePass},
         renderer::Renderer,
     },
-    time::FrameClock,
+    time::Time,
 };
 use winit::{
     application::ApplicationHandler,
@@ -19,7 +23,6 @@ use winit::{
     keyboard::{KeyCode, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
-
 
 /// 表示游戏的struct。
 pub struct Game {
@@ -30,8 +33,7 @@ pub struct Game {
     input: Rc<RefCell<InputSystem>>,
     gamepad: Option<GamepadBackend>,
     focused: bool,
-    clock: FrameClock,
-    frame_time: Rc<Cell<f32>>,
+    time: Rc<RefCell<Time>>,
     triangle_offset: Rc<Cell<[f32; 2]>>,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
@@ -47,8 +49,7 @@ impl Game {
             input: Rc::new(RefCell::new(InputSystem::new())),
             gamepad: None,
             focused: true,
-            clock: FrameClock::new(),
-            frame_time: Rc::new(Cell::new(0.0)),
+            time: Rc::new(RefCell::new(Time::new())),
             triangle_offset: Rc::new(Cell::new([0.0; 2])),
             window: None,
             renderer: None,
@@ -65,8 +66,7 @@ impl Game {
             input: Rc::new(RefCell::new(InputSystem::new())),
             gamepad: None,
             focused: true,
-            clock: FrameClock::new(),
-            frame_time: Rc::new(Cell::new(0.0)),
+            time: Rc::new(RefCell::new(Time::new())),
             triangle_offset: Rc::new(Cell::new([0.0; 2])),
             window: None,
             renderer: None,
@@ -102,8 +102,16 @@ impl Game {
         Rc::clone(&self.input)
     }
 
-    pub(crate) fn frame_time(&self) -> Rc<Cell<f32>> {
-        Rc::clone(&self.frame_time)
+    pub fn time(&self) -> Ref<'_, Time> {
+        self.time.borrow()
+    }
+
+    pub fn time_mut(&self) -> RefMut<'_, Time> {
+        self.time.borrow_mut()
+    }
+
+    pub(crate) fn time_handle(&self) -> Rc<RefCell<Time>> {
+        Rc::clone(&self.time)
     }
 
     pub(crate) fn triangle_offset(&self) -> Rc<Cell<[f32; 2]>> {
@@ -171,7 +179,7 @@ impl ApplicationHandler for Game {
                 if let Some(gamepad) = &mut self.gamepad {
                     gamepad.poll(&mut self.input.borrow_mut(), self.focused);
                 }
-                self.frame_time.set(self.clock.tick());
+                self.time.borrow_mut().tick();
                 self.scheduler.run(&mut self.world, &mut self.events);
                 self.input.borrow_mut().end_frame();
                 if let Some(renderer) = &mut self.renderer {
@@ -207,11 +215,11 @@ impl ApplicationHandler for Game {
                     gamepad.poll(&mut self.input.borrow_mut(), false);
                 }
                 self.input.borrow_mut().clear_gamepad();
-                self.clock.reset();
+                self.time.borrow_mut().set_focused(false);
             }
             WindowEvent::Focused(true) => {
                 self.focused = true;
-                self.clock.reset();
+                self.time.borrow_mut().set_focused(true);
             }
 
             WindowEvent::MouseInput { state, button, .. } => {
@@ -268,8 +276,10 @@ mod tests {
         let mut game = Game::new("test");
         crate::demo::install(&mut game);
 
-        game.input.borrow_mut().key_event(KeyCode::ArrowRight, ElementState::Pressed);
-        game.frame_time.set(0.5);
+        game.input
+            .borrow_mut()
+            .key_event(KeyCode::ArrowRight, ElementState::Pressed);
+        game.time_mut().game_mut().advance(std::time::Duration::from_millis(500));
         game.scheduler.run(&mut game.world, &mut game.events);
         let position = game
             .world
@@ -281,8 +291,10 @@ mod tests {
         assert!((position[0] - 0.3).abs() < 0.0001);
         assert_eq!(game.triangle_offset.get(), position.to_array());
 
-        game.input.borrow_mut().key_event(KeyCode::ArrowRight, ElementState::Released);
-        game.frame_time.set(1.0);
+        game.input
+            .borrow_mut()
+            .key_event(KeyCode::ArrowRight, ElementState::Released);
+        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
         game.scheduler.run(&mut game.world, &mut game.events);
         let stopped = game
             .world
@@ -296,17 +308,35 @@ mod tests {
     }
 
     #[test]
+    fn movement_uses_scaled_and_paused_game_time() {
+        let mut game = Game::new("test");
+        crate::demo::install(&mut game);
+        game.input_mut().key_event(KeyCode::ArrowRight, ElementState::Pressed);
+        game.time_mut().game_mut().set_scale(0.5);
+        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
+        game.scheduler.run(&mut game.world, &mut game.events);
+        assert!((game.triangle_offset.get()[0] - 0.3).abs() < 0.0001);
+
+        game.time_mut().game_mut().pause();
+        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
+        game.scheduler.run(&mut game.world, &mut game.events);
+        assert!((game.triangle_offset.get()[0] - 0.3).abs() < 0.0001);
+    }
+
+    #[test]
     fn movement_accepts_wasd_and_analog_stick() {
         use crate::input::GamepadAxis;
 
         let mut game = Game::new("test");
         crate::demo::install(&mut game);
-        game.frame_time.set(1.0);
-        game.input_mut().key_event(KeyCode::KeyA, ElementState::Pressed);
+        game.time_mut().game_mut().advance(std::time::Duration::from_secs(1));
+        game.input_mut()
+            .key_event(KeyCode::KeyA, ElementState::Pressed);
         game.scheduler.run(&mut game.world, &mut game.events);
         assert!((game.triangle_offset.get()[0] + 0.6).abs() < 0.0001);
 
-        game.input_mut().key_event(KeyCode::KeyA, ElementState::Released);
+        game.input_mut()
+            .key_event(KeyCode::KeyA, ElementState::Released);
         game.input_mut().gamepad_axis(GamepadAxis::LeftX, 0.6);
         game.scheduler.run(&mut game.world, &mut game.events);
         assert!((game.triangle_offset.get()[0] + 0.3).abs() < 0.0001);
