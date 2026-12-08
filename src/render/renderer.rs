@@ -493,9 +493,9 @@ impl Renderer {
                 vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
             );
 
-            let device = self.device.clone();
+            let device = &self.device;
             let mut ctx = FrameContext {
-                device: &device,
+                device,
                 command_buffer,
                 frame_index: frame,
                 image_index,

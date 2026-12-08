@@ -123,6 +123,21 @@ pub trait QueryDataMut: sealed::QueryDataMut {
     /// 本次查询用于驱动遍历的实体列表。
     fn entities<'a, 'w: 'a>(fetch: &'a Self::Fetch<'w>) -> &'a [EntityId];
 
+    /// 选择用于遍历的存储；查询构造时调用一次。
+    #[doc(hidden)]
+    fn select_driver(_fetch: &Self::Fetch<'_>) -> usize {
+        0
+    }
+
+    /// 获取已选驱动存储的实体列表。
+    #[doc(hidden)]
+    fn entities_for_driver<'a, 'w: 'a>(
+        fetch: &'a Self::Fetch<'w>,
+        _driver: usize,
+    ) -> &'a [EntityId] {
+        Self::entities(fetch)
+    }
+
     fn access(access: &mut Access);
 }
 
@@ -311,6 +326,22 @@ macro_rules! impl_query_data_mut {
                 result.unwrap_or(&[])
             }
 
+            fn select_driver(fetch: &Self::Fetch<'_>) -> usize {
+                let lengths = [$($T::entities(&fetch.$index).len(),)+];
+                lengths.into_iter().enumerate().min_by_key(|&(_, len)| len)
+                    .map(|(index, _)| index).unwrap()
+            }
+
+            fn entities_for_driver<'a, 'w: 'a>(
+                fetch: &'a Self::Fetch<'w>,
+                driver: usize,
+            ) -> &'a [EntityId] {
+                match driver {
+                    $($index => $T::entities(&fetch.$index),)+
+                    _ => unreachable!("invalid query driver"),
+                }
+            }
+
             fn access(access: &mut Access) {
                 $($T::access(access);)+
             }
@@ -445,25 +476,14 @@ impl<'w, D: QueryData> Iterator for QueryIterWithEntities<'w, D> {
 /// 同一个查询中重复访问同一组件类型会在构造时 panic。
 pub struct QueryMut<'w, D: QueryDataMut> {
     storages: Option<D::Fetch<'w>>,
-    entities: Vec<EntityId>,
+    driver: usize,
 }
 
 impl<'w, D: QueryDataMut> QueryMut<'w, D> {
     pub(crate) fn new(world: &'w mut World) -> Self {
-        let Some(storages) = D::fetch(world.components_mut()) else {
-            // 查询涉及的某个组件类型从未被插入过，结果必然为空
-            return Self {
-                storages: None,
-                entities: Vec::new(),
-            };
-        };
-
-        let entities = D::entities(&storages).to_vec();
-
-        Self {
-            storages: Some(storages),
-            entities,
-        }
+        let storages = D::fetch(world.components_mut());
+        let driver = storages.as_ref().map_or(0, D::select_driver);
+        Self { storages, driver }
     }
 
     /// 取出实体 `entity` 上的数据，缺少任意一个查询组件时返回 [`None`]
@@ -500,7 +520,9 @@ impl<'w, D: QueryDataMut> QueryMut<'w, D> {
             return;
         };
 
-        for &entity in &self.entities {
+        let count = D::entities_for_driver(storages, self.driver).len();
+        for index in 0..count {
+            let entity = D::entities_for_driver(storages, self.driver)[index];
             if let Some(item) = D::get(storages, entity) {
                 f(entity, item);
             }
@@ -513,7 +535,10 @@ impl<'w, D: QueryDataMut> QueryMut<'w, D> {
     /// 对这类实体 [`QueryMut::get`] 会返回 [`None`]。结构变更在查询存活期间
     /// 被禁止，所以这个列表是稳定的
     pub fn driver_entities(&self) -> &[EntityId] {
-        &self.entities
+        match self.storages.as_ref() {
+            Some(storages) => D::entities_for_driver(storages, self.driver),
+            None => &[],
+        }
     }
 }
 
@@ -1037,6 +1062,34 @@ mod tests {
         assert!(listed.contains(&a));
         assert!(query.get(a).is_none());
         assert!(query.get(b).is_some());
+    }
+
+    #[test]
+    fn query_mut_reuses_smallest_driver_across_multiple_passes() {
+        let mut world = World::new();
+        let [a, b, c, d] = std::array::from_fn(|_| world.spawn());
+        for entity in [a, b, c] {
+            world.insert(entity, Position { x: 0.0, y: 0.0 });
+        }
+        for entity in [a, b, c, d] {
+            world.insert(entity, Velocity { x: 1.0, y: 0.0 });
+        }
+        for entity in [b, d] {
+            world.insert(entity, Acceleration { x: 2.0, y: 0.0 });
+        }
+
+        let mut query = world.query_mut::<(&mut Position, &Velocity, &Acceleration)>();
+        assert_eq!(query.driver_entities(), &[b, d]);
+        let mut visited = Vec::new();
+        for _ in 0..2 {
+            query.for_each_with_entity(|entity, (position, velocity, acceleration)| {
+                visited.push(entity);
+                position.x += velocity.x + acceleration.x;
+            });
+        }
+        assert_eq!(visited, vec![b, b]);
+        assert_eq!(query.get(b).unwrap().0.x, 6.0);
+        assert!(query.get(d).is_none());
     }
 
     #[test]

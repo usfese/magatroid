@@ -148,7 +148,7 @@ impl ApplicationHandler for Game {
 
         renderer.set_passes(self.passes.take().unwrap_or_default());
 
-        self.window = Some(Arc::clone(&window));
+        self.window = Some(window);
         self.renderer = Some(renderer);
     }
 
