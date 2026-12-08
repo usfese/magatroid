@@ -4,6 +4,7 @@ use std::{
     cell::{Ref, RefCell, RefMut},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
-    event_loop::ActiveEventLoop,
+    event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, PhysicalKey},
     window::{Fullscreen, Window, WindowId},
 };
@@ -31,6 +32,8 @@ pub struct Game {
     gamepad: Option<GamepadBackend>,
     focused: bool,
     time: Rc<RefCell<Time>>,
+    frame_interval: Option<Duration>,
+    last_frame: Option<Instant>,
     passes: Option<PassChain>,
     renderer: Option<Renderer>,
     window: Option<Arc<Window>>,
@@ -47,6 +50,8 @@ impl Game {
             gamepad: None,
             focused: true,
             time: Rc::new(RefCell::new(Time::new())),
+            frame_interval: None,
+            last_frame: None,
             passes: Some(PassChain::new()),
             window: None,
             renderer: None,
@@ -64,6 +69,8 @@ impl Game {
             gamepad: None,
             focused: true,
             time: Rc::new(RefCell::new(Time::new())),
+            frame_interval: None,
+            last_frame: None,
             passes: Some(PassChain::new()),
             window: None,
             renderer: None,
@@ -109,6 +116,24 @@ impl Game {
 
     pub fn time_handle(&self) -> Rc<RefCell<Time>> {
         Rc::clone(&self.time)
+    }
+
+    /// 设置游戏帧率上限；`None` 表示不限帧。
+    ///
+    /// 帧率限制基于真实时间，不保证实际帧率达到目标值。
+    ///
+    /// # Panics
+    ///
+    /// 帧率为零或超过十亿时触发断言。
+    pub fn set_frame_rate_limit(&mut self, fps: Option<u32>) {
+        self.frame_interval = fps.map(|fps| {
+            assert!((1..=1_000_000_000).contains(&fps), "帧率必须在 1 到 1000000000 之间");
+            Duration::from_nanos(1_000_000_000_u64.div_ceil(u64::from(fps)))
+        });
+    }
+
+    fn next_frame_deadline(&self) -> Option<Instant> {
+        Some(self.last_frame? + self.frame_interval?)
     }
 
     /// 设置渲染 pass 链；窗口创建后替换时会先等待设备空闲。
@@ -178,6 +203,11 @@ impl ApplicationHandler for Game {
             }
 
             WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                if self.next_frame_deadline().is_some_and(|deadline| now < deadline) {
+                    return;
+                }
+                self.last_frame = Some(now);
                 if let Some(gamepad) = &mut self.gamepad {
                     gamepad.poll(&mut self.input.borrow_mut(), self.focused);
                 }
@@ -234,9 +264,21 @@ impl ApplicationHandler for Game {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(window) = &self.window {
-            window.request_redraw();
+            match self.next_frame_deadline() {
+                Some(deadline) if Instant::now() < deadline => {
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                }
+                Some(_) => {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                    window.request_redraw();
+                }
+                None => {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    window.request_redraw();
+                }
+            }
         }
     }
 }
@@ -250,6 +292,26 @@ mod tests {
     impl Component for Counter {}
 
     struct Increment;
+
+    #[test]
+    fn frame_limit_tracks_deadlines_and_can_be_changed() {
+        let mut game = Game::new("test");
+        let start = Instant::now();
+        game.last_frame = Some(start);
+        assert_eq!(game.next_frame_deadline(), None);
+        game.set_frame_rate_limit(Some(60));
+        assert_eq!(game.next_frame_deadline(), Some(start + Duration::from_nanos(16_666_667)));
+        game.set_frame_rate_limit(Some(30));
+        assert_eq!(game.next_frame_deadline(), Some(start + Duration::from_nanos(33_333_334)));
+        game.set_frame_rate_limit(None);
+        assert_eq!(game.next_frame_deadline(), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "帧率必须在")]
+    fn frame_limit_rejects_zero() {
+        Game::new("test").set_frame_rate_limit(Some(0));
+    }
 
     #[test]
     fn replacing_world_discards_pending_events_but_keeps_listeners() {

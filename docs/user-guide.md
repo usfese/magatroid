@@ -30,6 +30,15 @@ let jump = StringId::new("jump");
 
 通过 `Game::time()` / `time_mut()` 访问共享时间；在 system 闭包中可捕获 `game.time_handle()`。引擎在每次重绘执行 system 前更新时间。
 
+可在运行事件循环前设置帧率上限：
+
+```rust
+game.set_frame_rate_limit(Some(60)); // 最多每秒 60 帧
+game.set_frame_rate_limit(None);     // 不限帧（默认）
+```
+
+帧率必须在 1 到 1,000,000,000 之间。上限使用真实时间，窗口事件仍会在等待期间处理；系统负载、显示同步和操作系统调度可能使实际帧率低于目标值。这是帧率上限，不是物理固定时间步长。
+
 ```rust
 // 正常速度的 0.5 倍；倍率必须是有限的非负数。
 game.time_mut().game_mut().set_scale(0.5);
@@ -50,11 +59,12 @@ use std::time::Duration;
 use magatroid::time::{Timer, TimerMode};
 
 let mut timer = Timer::new(Duration::from_secs(1), TimerMode::Repeating);
+timer.set_scale(0.5); // 计时器自身倍率，叠加在传入的 delta 上。
 // 在每次更新时传入选定时钟的 delta。
 let completed = timer.tick(Duration::from_millis(250));
 ```
 
-`TimerMode::Once` 到期一次后停止；`TimerMode::Repeating` 循环计时。`tick` 返回本次完成的周期数，因此长帧可以跨越多个周期。周期不能为零。`Stopwatch` 用于累加已过去的时间；计时器和秒表均支持暂停、恢复和重置。
+`TimerMode::Once` 到期一次后停止；`TimerMode::Repeating` 循环计时。`tick` 返回本次完成的周期数，因此长帧可以跨越多个周期。周期不能为零。`Timer` 的倍率默认为 1，必须是有限非负数；传入游戏时间时与游戏倍率叠加，`reset()` 保留倍率。`Stopwatch` 用于累加已过去的时间；计时器和秒表均支持暂停、恢复和重置。
 
 ## ECS 与调度
 

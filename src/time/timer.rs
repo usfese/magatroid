@@ -16,6 +16,7 @@ pub enum TimerMode {
 pub struct Timer {
     duration: Duration,
     elapsed: Duration,
+    scale: f64,
     mode: TimerMode,
     finished: bool,
     paused: bool,
@@ -32,17 +33,29 @@ impl Timer {
         Self {
             duration,
             elapsed: Duration::ZERO,
+            scale: 1.0,
             mode,
             finished: false,
             paused: false,
         }
     }
 
-    /// 推进计时器，返回此次跨越的周期数。暂停时不会推进。
+    /// 按自身倍率推进计时器，返回此次跨越的周期数。暂停时不会推进。
+    ///
+    /// # Panics
+    ///
+    /// 缩放后的时间增量超出 `Duration` 范围时触发 panic。
     pub fn tick(&mut self, delta: Duration) -> u128 {
         if self.paused || (self.mode == TimerMode::Once && self.finished) {
             return 0;
         }
+        let delta = if self.scale == 0.0 {
+            Duration::ZERO
+        } else if self.scale == 1.0 {
+            delta
+        } else {
+            delta.mul_f64(self.scale)
+        };
 
         // 两个 Duration 的纳秒数之和远小于 u128::MAX，避免 Duration 相加溢出。
         let total = self.elapsed.as_nanos() + delta.as_nanos();
@@ -74,6 +87,21 @@ impl Timer {
     /// 返回计时周期。
     pub fn duration(&self) -> Duration {
         self.duration
+    }
+
+    /// 返回计时器自身的时间倍率。
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// 设置计时器自身的时间倍率；与传入的时间增量叠加。
+    ///
+    /// # Panics
+    ///
+    /// 倍率为负数或非有限值时触发断言。
+    pub fn set_scale(&mut self, scale: f64) {
+        assert!(scale.is_finite() && scale >= 0.0, "时间倍率必须为有限的非负数");
+        self.scale = scale;
     }
 
     /// 单次计时器到期后保持为真；重复计时器表示最近一次有效推进是否跨越周期。
@@ -210,6 +238,36 @@ mod tests {
         timer.resume();
         assert!(!timer.is_paused());
         assert_eq!(timer.tick(Duration::from_secs(1)), 1);
+    }
+
+    #[test]
+    fn timer_scale_changes_progress_and_preserves_reset() {
+        let mut timer = Timer::new(Duration::from_secs(1), TimerMode::Repeating);
+        timer.set_scale(0.5);
+        assert_eq!(timer.tick(Duration::from_millis(500)), 0);
+        assert_eq!(timer.elapsed(), Duration::from_millis(250));
+        timer.set_scale(2.0);
+        assert_eq!(timer.tick(Duration::from_secs(1)), 2);
+        assert_eq!(timer.elapsed(), Duration::from_millis(250));
+        timer.reset();
+        assert_eq!(timer.scale(), 2.0);
+        assert_eq!(timer.tick(Duration::from_millis(500)), 1);
+        timer.set_scale(0.0);
+        assert_eq!(timer.tick(Duration::MAX), 0);
+        assert!(!timer.finished());
+        timer.pause();
+        timer.set_scale(2.0);
+        assert_eq!(timer.tick(Duration::MAX), 0);
+    }
+
+    #[test]
+    fn timer_rejects_invalid_scales() {
+        let mut timer = Timer::new(Duration::from_secs(1), TimerMode::Once);
+        for scale in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                timer.set_scale(scale);
+            })).is_err());
+        }
     }
 
     #[test]
