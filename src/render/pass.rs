@@ -11,11 +11,18 @@
 
 pub mod clear;
 
-use ash::{Device, vk};
+use ash::{Device, Instance, vk};
 
 /// 单个 pass 执行时可见的帧信息。
 pub struct FrameContext<'a> {
+    /// Vulkan 实例，生命周期覆盖所有 pass。
+    pub instance: &'a Instance,
+    /// 创建逻辑设备的物理设备。
+    pub physical_device: vk::PhysicalDevice,
     pub device: &'a Device,
+    /// 渲染器使用的图形队列及其队列族。
+    pub graphics_queue: vk::Queue,
+    pub graphics_queue_family_index: u32,
     /// 本帧使用的命令缓冲，已经处于录制状态。
     pub command_buffer: vk::CommandBuffer,
     /// 帧槽位下标，范围是 `0..MAX_FRAME_LATENCY`。

@@ -3,14 +3,14 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     error::Error,
-    fmt, fs, io,
+    fmt, io,
     ops::Deref,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
 };
 
-use super::{ResourcePath, path::valid_mount};
+use super::{ResourcePath, ResourceSource, path::valid_mount};
 
 type CacheKey = (TypeId, PathBuf);
 type LoadingKey = (String, CacheKey);
@@ -105,11 +105,11 @@ impl Resource for String {
 }
 
 struct Mount {
-    root: PathBuf,
+    source: Box<dyn ResourceSource>,
     cache: HashMap<CacheKey, Arc<dyn Any + Send + Sync>>,
 }
 
-/// 管理挂载目录和已加载资源。资源加载在调用线程同步进行。
+/// 管理挂载来源和已加载资源。资源加载在调用线程同步进行。
 #[derive(Default)]
 pub struct ResourceManager {
     mounts: HashMap<String, Mount>,
@@ -152,42 +152,29 @@ impl ResourceManager {
         Self::default()
     }
 
-    /// 挂载本地目录；名称只能包含 ASCII 字母、数字、下划线和连字符。
-    ///
-    /// 路径检查不阻止符号链接指向目录外，不能用作不可信文件的安全沙箱。
-    pub fn mount_dir(&mut self, name: &str, root: impl AsRef<Path>) -> Result<(), ResourceError> {
+    /// 挂载资源来源；名称只能包含 ASCII 字母、数字、下划线和连字符。
+    pub fn mount<S: ResourceSource + 'static>(
+        &mut self,
+        name: &str,
+        source: S,
+    ) -> Result<(), ResourceError> {
         if !valid_mount(name) {
             return Err(ResourceError::InvalidPath(name.into()));
         }
         if self.mounts.contains_key(name) {
             return Err(ResourceError::DuplicateMount(name.into()));
         }
-        let root = root.as_ref();
-        let absolute = fs::canonicalize(root).map_err(|source| ResourceError::Io {
-            path: root.to_owned(),
-            source,
-        })?;
-        let metadata = fs::metadata(&absolute).map_err(|source| ResourceError::Io {
-            path: absolute.clone(),
-            source,
-        })?;
-        if !metadata.is_dir() {
-            return Err(ResourceError::Io {
-                path: absolute,
-                source: io::Error::new(io::ErrorKind::InvalidInput, "挂载目标不是目录"),
-            });
-        }
         self.mounts.insert(
             name.into(),
             Mount {
-                root: absolute,
+                source: Box::new(source),
                 cache: HashMap::new(),
             },
         );
         Ok(())
     }
 
-    /// 卸载目录并丢弃其缓存；已持有的资源句柄仍然有效。
+    /// 卸载来源并丢弃其缓存；已持有的资源句柄仍然有效。
     pub fn unmount(&mut self, name: &str) -> bool {
         self.mounts.remove(name).is_some()
     }
@@ -201,7 +188,7 @@ impl ResourceManager {
         let key = (TypeId::of::<T>(), path.relative().to_owned());
         let mount = self
             .mounts
-            .get(path.mount())
+            .get_mut(path.mount())
             .ok_or_else(|| ResourceError::MountNotFound(path.mount().into()))?;
         if let Some(value) = mount.cache.get(&key) {
             let value = Arc::clone(value)
@@ -217,8 +204,13 @@ impl ResourceManager {
             loading: Rc::clone(&self.loading),
             key: loading_key,
         };
-        let file = mount.root.join(path.relative());
-        let bytes = fs::read(&file).map_err(|source| ResourceError::Io { path: file, source })?;
+        let bytes = mount
+            .source
+            .read(path.relative())
+            .map_err(|source| ResourceError::Io {
+                path: PathBuf::from(path.to_string()),
+                source,
+            })?;
         let mut context = LoadContext {
             manager: self,
             path: path.clone(),
@@ -254,7 +246,11 @@ impl ResourceManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::resource::DirectorySource;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -317,7 +313,9 @@ mod tests {
         dir.write("models/hero.mat", b"../textures/body.bin");
         dir.write("textures/body.bin", b"texture");
         let mut manager = ResourceManager::new();
-        manager.mount_dir("game", &dir.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&dir.0).unwrap())
+            .unwrap();
         let model = manager.load::<Material>("game:/models/hero.mat").unwrap();
         let texture = manager.load::<Blob>("game:/textures/./body.bin").unwrap();
         assert_eq!(model.texture.as_bytes(), b"texture");
@@ -342,9 +340,11 @@ mod tests {
         first.write("asset", b"first");
         second.write("asset", b"second");
         let mut manager = ResourceManager::new();
-        manager.mount_dir("game", &first.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&first.0).unwrap())
+            .unwrap();
         assert!(matches!(
-            manager.mount_dir("game", &second.0),
+            manager.mount("game", DirectorySource::new(&second.0).unwrap()),
             Err(ResourceError::DuplicateMount(_))
         ));
         let old = manager.load::<Blob>("game:/asset").unwrap();
@@ -353,7 +353,9 @@ mod tests {
             manager.load::<Blob>("game:/asset"),
             Err(ResourceError::MountNotFound(_))
         ));
-        manager.mount_dir("game", &second.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&second.0).unwrap())
+            .unwrap();
         let new = manager.load::<Blob>("game:/asset").unwrap();
         assert_eq!(old.as_bytes(), b"first");
         assert_eq!(new.as_bytes(), b"second");
@@ -361,11 +363,81 @@ mod tests {
     }
 
     #[test]
+    fn zip_source_loads_dependencies_and_remounts_without_stale_cache() {
+        use crate::resource::ZipSource;
+        use std::io::Write;
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let dir = TestDir::new();
+        let archive = dir.0.join("assets.zip");
+        let mut writer = ZipWriter::new(fs::File::create(&archive).unwrap());
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("models/hero.mat", options).unwrap();
+        writer.write_all(b"../textures/body.bin").unwrap();
+        writer.start_file("textures/body.bin", options).unwrap();
+        writer.write_all(b"zip-texture").unwrap();
+        writer.finish().unwrap();
+
+        dir.write("textures/body.bin", b"directory-texture");
+        let mut manager = ResourceManager::new();
+        manager
+            .mount("game", ZipSource::new(&archive).unwrap())
+            .unwrap();
+        let model = manager.load::<Material>("game:/models/hero.mat").unwrap();
+        let texture = manager.load::<Blob>("game:/textures/body.bin").unwrap();
+        assert!(model.texture.ptr_eq(&texture));
+        assert_eq!(texture.as_bytes(), b"zip-texture");
+        assert!(
+            matches!(manager.load::<Blob>("game:/missing"), Err(ResourceError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound)
+        );
+
+        assert!(manager.unmount("game"));
+        manager
+            .mount("game", DirectorySource::new(&dir.0).unwrap())
+            .unwrap();
+        let new = manager.load::<Blob>("game:/textures/body.bin").unwrap();
+        assert_eq!(new.as_bytes(), b"directory-texture");
+        assert_eq!(texture.as_bytes(), b"zip-texture");
+        assert!(!texture.ptr_eq(&new));
+    }
+
+    #[test]
+    fn custom_source_is_used_only_on_cache_miss() {
+        use std::cell::Cell;
+        use std::path::Path;
+
+        struct MemorySource(Rc<Cell<usize>>);
+        impl ResourceSource for MemorySource {
+            fn read(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+                self.0.set(self.0.get() + 1);
+                if path == Path::new("value") {
+                    Ok(b"memory".to_vec())
+                } else {
+                    Err(io::ErrorKind::NotFound.into())
+                }
+            }
+        }
+
+        let reads = Rc::new(Cell::new(0));
+        let mut manager = ResourceManager::new();
+        manager
+            .mount("memory", MemorySource(Rc::clone(&reads)))
+            .unwrap();
+        let first = manager.load::<Blob>("memory:/value").unwrap();
+        let second = manager.load::<Blob>("memory:/value").unwrap();
+        assert!(first.ptr_eq(&second));
+        assert_eq!(first.as_bytes(), b"memory");
+        assert_eq!(reads.get(), 1);
+    }
+
+    #[test]
     fn load_failure_does_not_poison_cache() {
         let dir = TestDir::new();
         dir.write("asset.mat", b"missing");
         let mut manager = ResourceManager::new();
-        manager.mount_dir("game", &dir.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&dir.0).unwrap())
+            .unwrap();
         assert!(matches!(
             manager.load::<Material>("game:/asset.mat"),
             Err(ResourceError::Io { .. })
@@ -387,7 +459,9 @@ mod tests {
         dir.write("one", b"two");
         dir.write("two", b"one");
         let mut manager = ResourceManager::new();
-        manager.mount_dir("game", &dir.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&dir.0).unwrap())
+            .unwrap();
         assert!(matches!(
             manager.load::<Recursive>("game:/one"),
             Err(ResourceError::CyclicDependency(_))
@@ -403,7 +477,9 @@ mod tests {
         let dir = TestDir::new();
         dir.write("binary", &[0xff]);
         let mut manager = ResourceManager::new();
-        manager.mount_dir("game", &dir.0).unwrap();
+        manager
+            .mount("game", DirectorySource::new(&dir.0).unwrap())
+            .unwrap();
         for path in [
             "game:/../secret",
             "game://absolute",

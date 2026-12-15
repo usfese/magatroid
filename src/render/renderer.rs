@@ -495,7 +495,11 @@ impl Renderer {
 
             let device = &self.device;
             let mut ctx = FrameContext {
+                instance: &self.instance,
+                physical_device: self.pdevice,
                 device,
+                graphics_queue: self.present_queue,
+                graphics_queue_family_index: self.queue_family_index,
                 command_buffer,
                 frame_index: frame,
                 image_index,

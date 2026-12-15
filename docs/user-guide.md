@@ -1,6 +1,6 @@
 # Magatroid 用户指南
 
-本文介绍现有接口。完整可运行示例见 [`demo/`](../demo/)，运行方式为 `cargo run -p magatroid-demo`。
+本文介绍现有接口。基本示例见 [`demo/basic/`](../demo/basic/)，运行方式为 `cargo run -p magatroid-demo`；纹理显示示例见 [`demo/texture/`](../demo/texture/)，运行方式为 `cargo run -p magatroid-texture-demo`。
 
 ## 输入
 
@@ -66,23 +66,25 @@ let completed = timer.tick(Duration::from_millis(250));
 
 ## 资源
 
-`ResourceManager` 同步加载已挂载目录中的文件。路径格式为 `挂载名:/相对路径`：
+`ResourceManager` 同步加载已挂载来源中的文件。路径格式为 `挂载名:/相对路径`：
 
 ```rust,no_run
-use magatroid::resource::{Blob, ResourceManager};
+use magatroid::resource::{Blob, DirectorySource, ResourceManager, ZipSource};
 
 let mut resources = ResourceManager::new();
-resources.mount_dir("game", "./assets")?;
+resources.mount("game", DirectorySource::new("./assets")?)?;
+resources.mount("pack", ZipSource::new("./assets.zip")?)?;
 let data = resources.load::<Blob>("game:/shaders/example.spv")?;
-let bytes = data.as_bytes();
-let text = resources.load::<String>("game:/config.txt")?;
+let text = resources.load::<String>("pack:/config.txt")?;
 resources.unmount("game"); // 已取得的句柄仍可使用
-# Ok::<(), magatroid::resource::ResourceError>(())
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-同一挂载点、规范化路径和资源类型共享缓存。`clear_unused()` 清理没有外部句柄或其他资源引用的缓存项，重新挂载同名目录不会复用旧缓存。路径不能通过 `..` 越过挂载根目录，目录中的符号链接仍可能指向外部，因此该接口不是安全沙箱。
+来源通过 `ResourceSource` 实现，也可以由用户自定义。ZIP 来源支持未压缩和 Deflate 条目，加载时会将条目完整读入内存，适用于可信资源包。同一挂载点、规范化路径和资源类型共享缓存。`clear_unused()` 清理没有外部句柄或其他资源引用的缓存项，重新挂载同名来源不会复用旧缓存。路径不能通过 `..` 越过挂载根目录；目录中的符号链接仍可能指向外部，因此该接口不是安全沙箱。
 
 自定义类型可实现 `Resource`，其 `load` 接收文件字节和 `LoadContext`。通过 `context.load_relative::<T>(path)` 加载相对于当前文件的依赖，依赖成环或加载失败会返回错误。
+
+`resources.load::<Image>("game:/textures/player.png")` 可同步加载 PNG 或 JPEG，并缓存 CPU 图片。`Image::width()`、`height()` 返回像素尺寸，`pixels()` 返回按从上到下、从左到右排列的 RGBA8 字节。解码结果不保留颜色配置和方向等元数据，高位深图片会转换为 8 位；图片不指定 GPU 的 sRGB 或线性格式。
 
 ## ECS 与调度
 
